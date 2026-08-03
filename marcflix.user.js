@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         SerienStream Autoplay + Kino-Modus
-// @namespace    http://serienstream.to
-// @version      16.0
-// @description  Automatisch nächste Folge + Kino-Modus + Netflix-Countdown für serienstream.to, s.to, aniworld.to
+// @name         marcflix
+// @namespace    http://marcflix
+// @version      1.0
+// @description  marcflix – Autoplay, Kino-Modus & Netflix-Countdown für s.to, serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
 // @match        *://s.to/*
@@ -20,9 +20,9 @@
     'use strict';
 
     var MAIN = ['serienstream.to','s.to','serien.sx','aniworld.to','serienstream.io'];
-    var PREFIX = 'ss-v7';
+    var PREFIX = 'mf-v1';
 
-    function log(...a) { console.log('[SS]', ...a); }
+    function log(...a) { console.log('[marcflix]', ...a); }
 
     function isMain() {
         const h = location.hostname;
@@ -35,7 +35,7 @@
         else cb();
     }
 
-    var SETTINGS_KEY = 'ss-settings';
+    var SETTINGS_KEY = 'mf-settings';
     function loadSet() {
         try { return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch(_) { return {}; }
     }
@@ -71,7 +71,7 @@
 
         // ═══ TOOLBAR ═══════════════════════════════════════════
         var toolbar = document.createElement('div');
-        toolbar.id = 'ss-toolbar';
+        toolbar.id = 'mf-toolbar';
         Object.assign(toolbar.style, {
             position:'fixed', top:'8px', right:'8px', zIndex:'100001',
             display:'flex', alignItems:'center', gap:'4px',
@@ -102,7 +102,7 @@
 
         // ═══ TIMER DISPLAY (bottom left) ═══════════════════════
         var timerDisp = document.createElement('div');
-        timerDisp.id = 'ss-timer-disp';
+        timerDisp.id = 'mf-timer-disp';
         Object.assign(timerDisp.style, {
             position:'fixed', bottom:'8px', left:'8px', zIndex:'100001',
             background:'rgba(0,0,0,0.45)', color:'#fff', padding:'3px 8px',
@@ -122,7 +122,7 @@
 
         // ═══ NETFLIX-COUNTDOWN-LEISTE ═══════════════════════════
         var cdBar = document.createElement('div');
-        cdBar.id = 'ss-cd-bar';
+        cdBar.id = 'mf-cd-bar';
         Object.assign(cdBar.style, {
             position:'fixed', top:'0', left:'0', right:'0',
             zIndex:'100010', background:'rgba(0,0,0,0.88)',
@@ -137,13 +137,13 @@
         Object.assign(cdEpLabel.style, { fontSize:'12px', opacity:'0.7', whiteSpace:'nowrap' });
         cdEpLabel.textContent = 'Nächste Folge:';
         var cdEpInfo = document.createElement('span');
-        cdEpInfo.id = 'ss-cd-epinfo';
+        cdEpInfo.id = 'mf-cd-epinfo';
         Object.assign(cdEpInfo.style, { fontSize:'12px', fontWeight:'600', whiteSpace:'nowrap' });
         var cdSep = document.createElement('span');
         cdSep.textContent = '·';
         Object.assign(cdSep.style, { opacity:'0.4', fontSize:'12px' });
         var cdCount = document.createElement('span');
-        cdCount.id = 'ss-cd-count';
+        cdCount.id = 'mf-cd-count';
         Object.assign(cdCount.style, { fontSize:'12px', fontWeight:'700', color:'#e50914', whiteSpace:'nowrap' });
         cdLeft.appendChild(cdEpLabel);
         cdLeft.appendChild(cdEpInfo);
@@ -230,7 +230,7 @@
 
         // ═══ SETTINGS PANEL ════════════════════════════════════
         var settingsPanel = document.createElement('div');
-        settingsPanel.id = 'ss-settings';
+        settingsPanel.id = 'mf-settings';
         Object.assign(settingsPanel.style, {
             position:'fixed', top:'32px', right:'8px', zIndex:'100002',
             background:'rgba(20,20,20,0.95)', color:'#fff', padding:'12px 16px',
