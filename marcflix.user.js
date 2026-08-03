@@ -452,7 +452,7 @@
                 var n = getNext();
                 if (n) startEndedCountdown(n);
             }
-            if (a[1] === 'play' && !timerData && !ended && !cdRunning) startTimer();
+            if (a[1] === 'play' && !ended && !cdRunning) { if (timerData && timerData.paused) timerData._resume(); else if (!timerData) startTimer(); }
             if (a[1] === 'pause' && timerData && !timerData.paused) timerData._pause();
             if (a[1] === 'resume' && timerData && timerData.paused) timerData._resume();
         });
