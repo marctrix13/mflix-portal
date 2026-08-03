@@ -128,23 +128,23 @@
             zIndex:'100010', background:'rgba(0,0,0,0.88)',
             display:'none', alignItems:'center', justifyContent:'space-between',
             fontFamily:'Arial,sans-serif', color:'#fff',
-            padding:'6px 12px', gap:'12px'
+            padding:'12px 16px', gap:'16px'
         });
 
         var cdLeft = document.createElement('div');
-        Object.assign(cdLeft.style, { display:'flex', alignItems:'baseline', gap:'8px', flex:'1', minWidth:'0' });
+        Object.assign(cdLeft.style, { display:'flex', alignItems:'baseline', gap:'10px', flex:'1', minWidth:'0' });
         var cdEpLabel = document.createElement('span');
-        Object.assign(cdEpLabel.style, { fontSize:'12px', opacity:'0.7', whiteSpace:'nowrap' });
+        Object.assign(cdEpLabel.style, { fontSize:'14px', opacity:'0.7', whiteSpace:'nowrap' });
         cdEpLabel.textContent = 'Nächste Folge:';
         var cdEpInfo = document.createElement('span');
         cdEpInfo.id = 'mf-cd-epinfo';
-        Object.assign(cdEpInfo.style, { fontSize:'12px', fontWeight:'600', whiteSpace:'nowrap' });
+        Object.assign(cdEpInfo.style, { fontSize:'14px', fontWeight:'600', whiteSpace:'nowrap' });
         var cdSep = document.createElement('span');
         cdSep.textContent = '·';
-        Object.assign(cdSep.style, { opacity:'0.4', fontSize:'12px' });
+        Object.assign(cdSep.style, { opacity:'0.4', fontSize:'14px' });
         var cdCount = document.createElement('span');
         cdCount.id = 'mf-cd-count';
-        Object.assign(cdCount.style, { fontSize:'12px', fontWeight:'700', color:'#e50914', whiteSpace:'nowrap' });
+        Object.assign(cdCount.style, { fontSize:'14px', fontWeight:'700', color:'#e50914', whiteSpace:'nowrap' });
         cdLeft.appendChild(cdEpLabel);
         cdLeft.appendChild(cdEpInfo);
         cdLeft.appendChild(cdSep);
@@ -152,13 +152,13 @@
         cdBar.appendChild(cdLeft);
 
         var cdRight = document.createElement('div');
-        Object.assign(cdRight.style, { display:'flex', gap:'6px', flexShrink:'0' });
+        Object.assign(cdRight.style, { display:'flex', gap:'8px', flexShrink:'0' });
 
         var cdPlayBtn = document.createElement('button');
         cdPlayBtn.textContent = '▶ Jetzt';
         Object.assign(cdPlayBtn.style, {
-            padding:'3px 10px', fontSize:'11px', border:'none',
-            borderRadius:'3px', cursor:'pointer', fontWeight:'600',
+            padding:'7px 16px', fontSize:'13px', border:'none',
+            borderRadius:'4px', cursor:'pointer', fontWeight:'600',
             background:'#e50914', color:'#fff',
             transition:'background 0.15s ease'
         });
@@ -168,8 +168,8 @@
         var cdCancelBtn = document.createElement('button');
         cdCancelBtn.textContent = '✕';
         Object.assign(cdCancelBtn.style, {
-            padding:'3px 8px', fontSize:'11px', border:'none',
-            borderRadius:'3px', cursor:'pointer', fontWeight:'600',
+            padding:'7px 12px', fontSize:'13px', border:'none',
+            borderRadius:'4px', cursor:'pointer', fontWeight:'600',
             background:'transparent', color:'rgba(255,255,255,0.6)',
             transition:'color 0.15s ease'
         });
@@ -186,17 +186,14 @@
         document.body.appendChild(cdBar);
 
         // ═══ COUNTDOWN LOGIC ═══════════════════════════════════
-        function showCountdown(nextUrl) {
+        function startEndedCountdown(nextUrl) {
             if (cdRunning) return;
             cdRunning = true;
-            stopTimer();
-            ended = true;
-
-            var nextEp = getNextEpInfo(nextUrl);
-            cdEpInfo.textContent = nextEp;
+            cdBar._nextUrl = nextUrl;
+            cdEpInfo.textContent = getNextEpInfo(nextUrl);
+            cdBar.style.display = 'flex';
             var remain = countdownSec;
             cdCount.textContent = 'startet in ' + remain + 's';
-            cdBar.style.display = 'flex';
 
             cdInterval = setInterval(function() {
                 remain--;
@@ -214,10 +211,14 @@
             if (cdInterval) { clearInterval(cdInterval); cdInterval = null; }
             cdBar.style.display = 'none';
             cdRunning = false;
+            stopTimer();
             if (doSwitch && cdBar._nextUrl) {
-                switchEpisode(cdBar._nextUrl, true);
+                var url = cdBar._nextUrl;
+                cdBar._nextUrl = null;
+                switchEpisode(url, true);
+            } else {
+                cdBar._nextUrl = null;
             }
-            cdBar._nextUrl = null;
         }
 
         function getNextEpInfo(url) {
@@ -244,7 +245,7 @@
             settingsPanel.appendChild(title);
 
             var desc = document.createElement('div');
-            desc.textContent = 'Timer startet bei Play, zählt runter, bei 0 → Countdown → nächste Folge';
+            desc.textContent = 'Countdown-Leiste erscheint X Sek. vor Timer-Ende, bei 0 → nächste Folge';
             Object.assign(desc.style, { marginBottom:'8px', opacity:'0.7', fontSize:'11px' });
             settingsPanel.appendChild(desc);
 
@@ -254,7 +255,7 @@
             settingsPanel.appendChild(tLabel);
 
             var sliderRow = document.createElement('div');
-            Object.assign(sliderRow.style, { display:'flex', alignItems:'center', gap:'8px' });
+            Object.assign(sliderRow.style, { display:'flex', alignItems:'center', gap:'6px' });
             var slider = document.createElement('input');
             slider.type = 'range';
             slider.min = '0.5';
@@ -263,19 +264,28 @@
             slider.value = String(timerMin);
             Object.assign(slider.style, { flex:'1' });
             sliderRow.appendChild(slider);
-            var valDisplay = document.createElement('span');
-            Object.assign(valDisplay.style, { fontWeight:'600', minWidth:'52px' });
-            sliderRow.appendChild(valDisplay);
+            var timerNum = document.createElement('input');
+            timerNum.type = 'number';
+            timerNum.min = '0.5';
+            timerNum.max = '999';
+            timerNum.step = '0.5';
+            timerNum.value = timerMin;
+            Object.assign(timerNum.style, { width:'60px', textAlign:'center', fontSize:'11px', background:'rgba(255,255,255,0.08)', color:'#fff', border:'1px solid rgba(255,255,255,0.15)', borderRadius:'3px', padding:'2px 4px' });
+            sliderRow.appendChild(timerNum);
+            var timerUnit = document.createElement('span');
+            timerUnit.textContent = 'min';
+            Object.assign(timerUnit.style, { fontSize:'11px', opacity:'0.6' });
+            sliderRow.appendChild(timerUnit);
             settingsPanel.appendChild(sliderRow);
 
-            function fmtTimer(val) { var mins=Math.floor(val); var secs=Math.round((val-mins)*60); if(val<1)return secs+' s'; if(secs>0)return mins+':'+(secs<10?'0':'')+secs+' min'; return mins+' min'; }
-            valDisplay.textContent = fmtTimer(timerMin);
-
-            slider.oninput = function() {
-                timerMin = parseFloat(slider.value);
-                valDisplay.textContent = fmtTimer(timerMin);
-                var s = loadSet(); s.timerMin = timerMin; saveSet(s);
-            };
+            function saveTimerVal(v) {
+                timerMin = v;
+                slider.value = String(v);
+                timerNum.value = v;
+                var s = loadSet(); s.timerMin = v; saveSet(s);
+            }
+            slider.oninput = function() { saveTimerVal(parseFloat(slider.value)); };
+            timerNum.onchange = function() { var v=parseFloat(timerNum.value); if(isNaN(v)||v<0.5)v=0.5; if(v>999)v=999; saveTimerVal(v); };
 
             var cdLabel = document.createElement('div');
             cdLabel.textContent = 'Netflix-Countdown (Sekunden):';
@@ -283,7 +293,7 @@
             settingsPanel.appendChild(cdLabel);
 
             var cdSliderRow = document.createElement('div');
-            Object.assign(cdSliderRow.style, { display:'flex', alignItems:'center', gap:'8px' });
+            Object.assign(cdSliderRow.style, { display:'flex', alignItems:'center', gap:'6px' });
             var cdSlider = document.createElement('input');
             cdSlider.type = 'range';
             cdSlider.min = '3';
@@ -291,16 +301,28 @@
             cdSlider.value = String(countdownSec);
             Object.assign(cdSlider.style, { flex:'1' });
             cdSliderRow.appendChild(cdSlider);
-            var cdVal = document.createElement('span');
-            cdVal.textContent = countdownSec + ' s';
-            Object.assign(cdVal.style, { fontWeight:'600', minWidth:'36px' });
-            cdSliderRow.appendChild(cdVal);
+            var cdNum = document.createElement('input');
+            cdNum.type = 'number';
+            cdNum.min = '3';
+            cdNum.max = '15';
+            cdNum.step = '1';
+            cdNum.value = countdownSec;
+            Object.assign(cdNum.style, { width:'46px', textAlign:'center', fontSize:'11px', background:'rgba(255,255,255,0.08)', color:'#fff', border:'1px solid rgba(255,255,255,0.15)', borderRadius:'3px', padding:'2px 4px' });
+            cdSliderRow.appendChild(cdNum);
+            var cdUnit = document.createElement('span');
+            cdUnit.textContent = 's';
+            Object.assign(cdUnit.style, { fontSize:'11px', opacity:'0.6' });
+            cdSliderRow.appendChild(cdUnit);
             settingsPanel.appendChild(cdSliderRow);
-            cdSlider.oninput = function() {
-                countdownSec = parseInt(cdSlider.value, 10);
-                cdVal.textContent = countdownSec + ' s';
-                var s = loadSet(); s.countdownSec = countdownSec; saveSet(s);
-            };
+
+            function saveCdVal(v) {
+                countdownSec = v;
+                cdSlider.value = String(v);
+                cdNum.value = v;
+                var s = loadSet(); s.countdownSec = v; saveSet(s);
+            }
+            cdSlider.oninput = function() { saveCdVal(parseInt(cdSlider.value, 10)); };
+            cdNum.onchange = function() { var v=parseInt(cdNum.value,10); if(isNaN(v)||v<3)v=3; if(v>15)v=15; saveCdVal(v); };
 
             var toggleRow = document.createElement('div');
             Object.assign(toggleRow.style, { marginTop:'8px', display:'flex', alignItems:'center', gap:'6px' });
@@ -329,6 +351,14 @@
         });
 
         // ═══ KINO ══════════════════════════════════════════════
+        var kinoBg = document.createElement('div');
+        kinoBg.id = 'mf-kino-bg';
+        Object.assign(kinoBg.style, {
+            position:'fixed', top:'0', left:'0', width:'100%', height:'100%',
+            zIndex:'99998', background:'#000', display:'none'
+        });
+        document.body.appendChild(kinoBg);
+
         kinoBtn.onclick = function() {
             if (kinoActive) {
                 unapplyKino();
@@ -379,6 +409,7 @@
             p.style.height = '100vh';
             p.style.zIndex = '99999';
             p.style.border = 'none';
+            kinoBg.style.display = 'block';
             log('Kino an');
         }
 
@@ -390,6 +421,7 @@
                 });
             }
             savedStyles.clear();
+            kinoBg.style.display = 'none';
             log('Kino aus');
         }
 
@@ -406,19 +438,13 @@
             if (a[1] === 'ended' && !ended && !cdRunning) {
                 ended = true;
                 stopTimer();
-                startCountdownSeq();
+                var n = getNext();
+                if (n) startEndedCountdown(n);
             }
             if (a[1] === 'play' && !timerData && !ended && !cdRunning) startTimer();
             if (a[1] === 'pause' && timerData && !timerData.paused) timerData._pause();
             if (a[1] === 'resume' && timerData && timerData.paused) timerData._resume();
         });
-
-        function startCountdownSeq() {
-            var n = getNext();
-            if (!n) return;
-            cdBar._nextUrl = n;
-            showCountdown(n);
-        }
 
         // ═══ TIMER ════════════════════════════════════════════
         function startTimer() {
@@ -433,13 +459,34 @@
             timerData._stop = function() { if (timerData) { clearInterval(timerData.h); timerData = null; timerDisp.textContent = ''; } };
             updateDisp();
 
+            var barShown = false;
             function tick() {
                 remain--;
                 timerData.remain = remain;
                 updateDisp();
+
+                if (remain <= countdownSec && remain > 0) {
+                    if (!barShown) {
+                        var n = getNext();
+                        if (n) {
+                            barShown = true;
+                            cdBar._nextUrl = n;
+                            cdEpInfo.textContent = getNextEpInfo(n);
+                            cdBar.style.display = 'flex';
+                            cdRunning = true;
+                        }
+                    }
+                    if (barShown) cdCount.textContent = 'startet in ' + remain + 's';
+                }
+
                 if (remain <= 0) {
                     timerData._stop();
-                    startCountdownSeq();
+                    cdBar.style.display = 'none';
+                    cdRunning = false;
+                    if (cdBar._nextUrl) {
+                        switchEpisode(cdBar._nextUrl, true);
+                    }
+                    cdBar._nextUrl = null;
                 }
             }
 
