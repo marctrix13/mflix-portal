@@ -351,13 +351,24 @@
         });
 
         // ═══ KINO ══════════════════════════════════════════════
-        var kinoBg = document.createElement('div');
-        kinoBg.id = 'mf-kino-bg';
-        Object.assign(kinoBg.style, {
-            position:'fixed', top:'0', left:'0', width:'100%', height:'100%',
-            zIndex:'99998', background:'#000', display:'none'
-        });
-        document.body.appendChild(kinoBg);
+        var kinoHidden = [];
+        function hidePageChrome() {
+            kinoHidden = [];
+            var sel = 'header, nav, footer, .footer, .navbar, .sidebar, aside, #header, #footer, #nav, .site-header, .site-footer, .main-header, .main-footer';
+            try {
+                var els = document.querySelectorAll(sel);
+                for (var i = 0; i < els.length; i++) {
+                    if (els[i].style.display !== 'none') {
+                        kinoHidden.push(els[i]);
+                        els[i].style.display = 'none';
+                    }
+                }
+            } catch(_) {}
+        }
+        function showPageChrome() {
+            for (var i = 0; i < kinoHidden.length; i++) kinoHidden[i].style.display = '';
+            kinoHidden = [];
+        }
 
         kinoBtn.onclick = function() {
             if (kinoActive) {
@@ -407,9 +418,9 @@
             p.style.left = '0';
             p.style.width = '100vw';
             p.style.height = '100vh';
-            p.style.zIndex = '99999';
+            p.style.zIndex = '2147483647';
             p.style.border = 'none';
-            kinoBg.style.display = 'block';
+            hidePageChrome();
             log('Kino an');
         }
 
@@ -421,7 +432,7 @@
                 });
             }
             savedStyles.clear();
-            kinoBg.style.display = 'none';
+            showPageChrome();
             log('Kino aus');
         }
 
