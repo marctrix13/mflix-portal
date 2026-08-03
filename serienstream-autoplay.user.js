@@ -120,67 +120,70 @@
         };
         document.body.appendChild(timerDisp);
 
-        // ═══ NETFLIX-OVERLAY ═══════════════════════════════════
-        var cdOverlay = document.createElement('div');
-        cdOverlay.id = 'ss-cd-overlay';
-        Object.assign(cdOverlay.style, {
-            position:'fixed', top:'0', left:'0', width:'100%', height:'100%',
+        // ═══ NETFLIX-COUNTDOWN-LEISTE ═══════════════════════════
+        var cdBar = document.createElement('div');
+        cdBar.id = 'ss-cd-bar';
+        Object.assign(cdBar.style, {
+            position:'fixed', top:'0', left:'0', right:'0',
             zIndex:'100010', background:'rgba(0,0,0,0.88)',
-            display:'none', flexDirection:'column', alignItems:'center', justifyContent:'center',
+            display:'none', alignItems:'center', justifyContent:'space-between',
             fontFamily:'Arial,sans-serif', color:'#fff',
-            transition:'opacity 0.3s ease'
+            padding:'6px 12px', gap:'12px'
         });
 
-        var cdNextLabel = document.createElement('div');
-        cdNextLabel.textContent = 'Nächste Folge';
-        Object.assign(cdNextLabel.style, { fontSize:'14px', opacity:'0.65', marginBottom:'6px', letterSpacing:'1px', textTransform:'uppercase' });
-        cdOverlay.appendChild(cdNextLabel);
-
-        var cdEpInfo = document.createElement('div');
+        var cdLeft = document.createElement('div');
+        Object.assign(cdLeft.style, { display:'flex', alignItems:'baseline', gap:'8px', flex:'1', minWidth:'0' });
+        var cdEpLabel = document.createElement('span');
+        Object.assign(cdEpLabel.style, { fontSize:'12px', opacity:'0.7', whiteSpace:'nowrap' });
+        cdEpLabel.textContent = 'Nächste Folge:';
+        var cdEpInfo = document.createElement('span');
         cdEpInfo.id = 'ss-cd-epinfo';
-        Object.assign(cdEpInfo.style, { fontSize:'18px', fontWeight:'600', marginBottom:'24px' });
-        cdOverlay.appendChild(cdEpInfo);
+        Object.assign(cdEpInfo.style, { fontSize:'12px', fontWeight:'600', whiteSpace:'nowrap' });
+        var cdSep = document.createElement('span');
+        cdSep.textContent = '·';
+        Object.assign(cdSep.style, { opacity:'0.4', fontSize:'12px' });
+        var cdCount = document.createElement('span');
+        cdCount.id = 'ss-cd-count';
+        Object.assign(cdCount.style, { fontSize:'12px', fontWeight:'700', color:'#e50914', whiteSpace:'nowrap' });
+        cdLeft.appendChild(cdEpLabel);
+        cdLeft.appendChild(cdEpInfo);
+        cdLeft.appendChild(cdSep);
+        cdLeft.appendChild(cdCount);
+        cdBar.appendChild(cdLeft);
 
-        var cdNumber = document.createElement('div');
-        cdNumber.id = 'ss-cd-number';
-        Object.assign(cdNumber.style, { fontSize:'72px', fontWeight:'700', marginBottom:'6px', lineHeight:'1' });
-        cdOverlay.appendChild(cdNumber);
+        var cdRight = document.createElement('div');
+        Object.assign(cdRight.style, { display:'flex', gap:'6px', flexShrink:'0' });
 
-        var cdSub = document.createElement('div');
-        cdSub.textContent = 'startet in ...';
-        Object.assign(cdSub.style, { fontSize:'12px', opacity:'0.5', marginBottom:'32px' });
-        cdOverlay.appendChild(cdSub);
-
-        var cdBtnRow = document.createElement('div');
-        Object.assign(cdBtnRow.style, { display:'flex', gap:'12px' });
         var cdPlayBtn = document.createElement('button');
-        cdPlayBtn.textContent = '▶  Jetzt starten';
+        cdPlayBtn.textContent = '▶ Jetzt';
         Object.assign(cdPlayBtn.style, {
-            padding:'10px 28px', fontSize:'13px', border:'none',
-            borderRadius:'4px', cursor:'pointer', fontWeight:'600',
-            background:'#e50914', color:'#fff', letterSpacing:'0.5px',
+            padding:'3px 10px', fontSize:'11px', border:'none',
+            borderRadius:'3px', cursor:'pointer', fontWeight:'600',
+            background:'#e50914', color:'#fff',
             transition:'background 0.15s ease'
         });
         cdPlayBtn.onmouseenter = function() { cdPlayBtn.style.background = '#f40612'; };
         cdPlayBtn.onmouseleave = function() { cdPlayBtn.style.background = '#e50914'; };
+
         var cdCancelBtn = document.createElement('button');
-        cdCancelBtn.textContent = 'Abbrechen';
+        cdCancelBtn.textContent = '✕';
         Object.assign(cdCancelBtn.style, {
-            padding:'10px 24px', fontSize:'13px', border:'1px solid rgba(255,255,255,0.35)',
-            borderRadius:'4px', cursor:'pointer', fontWeight:'400',
-            background:'transparent', color:'#fff',
-            transition:'all 0.15s ease'
+            padding:'3px 8px', fontSize:'11px', border:'none',
+            borderRadius:'3px', cursor:'pointer', fontWeight:'600',
+            background:'transparent', color:'rgba(255,255,255,0.6)',
+            transition:'color 0.15s ease'
         });
-        cdCancelBtn.onmouseenter = function() { cdCancelBtn.style.borderColor = '#fff'; cdCancelBtn.style.color = '#fff'; };
-        cdCancelBtn.onmouseleave = function() { cdCancelBtn.style.borderColor = 'rgba(255,255,255,0.35)'; };
-        cdBtnRow.appendChild(cdPlayBtn);
-        cdBtnRow.appendChild(cdCancelBtn);
-        cdOverlay.appendChild(cdBtnRow);
+        cdCancelBtn.onmouseenter = function() { cdCancelBtn.style.color = '#fff'; };
+        cdCancelBtn.onmouseleave = function() { cdCancelBtn.style.color = 'rgba(255,255,255,0.6)'; };
+
+        cdRight.appendChild(cdPlayBtn);
+        cdRight.appendChild(cdCancelBtn);
+        cdBar.appendChild(cdRight);
 
         cdPlayBtn.onclick = function() { cancelCountdown(true); };
         cdCancelBtn.onclick = function() { cancelCountdown(false); };
 
-        document.body.appendChild(cdOverlay);
+        document.body.appendChild(cdBar);
 
         // ═══ COUNTDOWN LOGIC ═══════════════════════════════════
         function showCountdown(nextUrl) {
@@ -188,13 +191,12 @@
             cdRunning = true;
             stopTimer();
             ended = true;
-            timerDisp.style.display = 'none';
 
             var nextEp = getNextEpInfo(nextUrl);
             cdEpInfo.textContent = nextEp;
             var remain = countdownSec;
-            cdNumber.textContent = remain;
-            cdOverlay.style.display = 'flex';
+            cdCount.textContent = 'startet in ' + remain + 's';
+            cdBar.style.display = 'flex';
 
             cdInterval = setInterval(function() {
                 remain--;
@@ -204,19 +206,18 @@
                     cancelCountdown(true);
                     return;
                 }
-                cdNumber.textContent = remain;
+                cdCount.textContent = 'startet in ' + remain + 's';
             }, 1000);
         }
 
         function cancelCountdown(doSwitch) {
             if (cdInterval) { clearInterval(cdInterval); cdInterval = null; }
-            cdOverlay.style.display = 'none';
+            cdBar.style.display = 'none';
             cdRunning = false;
-            timerDisp.style.display = 'block';
-            if (doSwitch && cdOverlay._nextUrl) {
-                switchEpisode(cdOverlay._nextUrl, true);
+            if (doSwitch && cdBar._nextUrl) {
+                switchEpisode(cdBar._nextUrl, true);
             }
-            cdOverlay._nextUrl = null;
+            cdBar._nextUrl = null;
         }
 
         function getNextEpInfo(url) {
@@ -415,7 +416,7 @@
         function startCountdownSeq() {
             var n = getNext();
             if (!n) return;
-            cdOverlay._nextUrl = n;
+            cdBar._nextUrl = n;
             showCountdown(n);
         }
 
