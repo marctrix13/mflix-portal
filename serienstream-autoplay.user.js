@@ -256,19 +256,23 @@
             Object.assign(sliderRow.style, { display:'flex', alignItems:'center', gap:'8px' });
             var slider = document.createElement('input');
             slider.type = 'range';
-            slider.min = '5';
-            slider.max = '60';
+            slider.min = '0.5';
+            slider.max = '999';
+            slider.step = '0.5';
             slider.value = String(timerMin);
             Object.assign(slider.style, { flex:'1' });
             sliderRow.appendChild(slider);
             var valDisplay = document.createElement('span');
-            valDisplay.textContent = timerMin + ' min';
-            Object.assign(valDisplay.style, { fontWeight:'600', minWidth:'40px' });
+            Object.assign(valDisplay.style, { fontWeight:'600', minWidth:'52px' });
             sliderRow.appendChild(valDisplay);
             settingsPanel.appendChild(sliderRow);
+
+            function fmtTimer(val) { var mins=Math.floor(val); var secs=Math.round((val-mins)*60); if(val<1)return secs+' s'; if(secs>0)return mins+':'+(secs<10?'0':'')+secs+' min'; return mins+' min'; }
+            valDisplay.textContent = fmtTimer(timerMin);
+
             slider.oninput = function() {
-                timerMin = parseInt(slider.value, 10);
-                valDisplay.textContent = timerMin + ' min';
+                timerMin = parseFloat(slider.value);
+                valDisplay.textContent = fmtTimer(timerMin);
                 var s = loadSet(); s.timerMin = timerMin; saveSet(s);
             };
 
