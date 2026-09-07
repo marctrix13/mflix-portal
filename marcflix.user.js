@@ -573,15 +573,40 @@
             return location.origin + '/' + href;
         }
 
+        function collectSeasonNums(doc, nums, slug) {
+            try {
+                var links = doc.querySelectorAll('a[href]');
+                for (var i = 0; i < links.length; i++) {
+                    var h = links[i].getAttribute('href') || '';
+                    if (slug && h.indexOf(slug) === -1) continue;
+                    var m = h.match(/staffel-(\d+)/i);
+                    if (m) nums[parseInt(m[1], 10)] = true;
+                }
+                var selects = doc.querySelectorAll('select');
+                for (var s = 0; s < selects.length; s++) {
+                    var meta = ((selects[s].id || '') + ' ' + (selects[s].className || '') + ' ' + (selects[s].getAttribute('name') || '')).toLowerCase();
+                    if (meta.indexOf('season') === -1 && meta.indexOf('staffel') === -1) continue;
+                    var opts = selects[s].querySelectorAll('option');
+                    for (var o = 0; o < opts.length; o++) {
+                        var v = opts[o].getAttribute('value');
+                        if (v && /^\d+$/.test(v)) { nums[parseInt(v, 10)] = true; continue; }
+                        var tm = (opts[o].textContent || '').match(/(\d+)/);
+                        if (tm) nums[parseInt(tm[1], 10)] = true;
+                    }
+                }
+            } catch(_) {}
+        }
+
         function loadEpisodeList() {
             var slug = getSlug();
             if (!slug) return;
             listPanel.textContent = 'Lädt...';
-            var url = location.origin + '/serie/' + slug;
-            fetch(url).then(function(r) { return r.text(); }).then(function(html) {
-                var seasons = {};
-                var seen = {};
-                var doc = new DOMParser().parseFromString(html, 'text/html');
+            var seasons = {};
+            var seen = {};
+            var seasonNums = {};
+
+            function parseEpisodes(doc) {
+                collectSeasonNums(doc, seasonNums, slug);
                 var links = doc.querySelectorAll('a[href]');
                 for (var i = 0; i < links.length; i++) {
                     var href = links[i].getAttribute('href') || '';
@@ -596,10 +621,33 @@
                     if (!seasons[s]) seasons[s] = [];
                     seasons[s].push({ s: s, e: e, url: toAbs(href) });
                 }
-                listData = seasons;
-                var cur = getCurrent();
-                selectedSeason = (cur && listData[cur.s]) ? cur.s : null;
-                renderList();
+            }
+
+            function fetchSeason(n) {
+                return fetch(location.origin + '/serie/' + slug + '/staffel-' + n)
+                    .then(function(r) { return r.text(); })
+                    .then(function(html) { parseEpisodes(new DOMParser().parseFromString(html, 'text/html')); })
+                    .catch(function() {});
+            }
+
+            try { parseEpisodes(document); } catch(_) {}
+
+            fetch(location.origin + '/serie/' + slug).then(function(r) { return r.text(); }).then(function(html) {
+                parseEpisodes(new DOMParser().parseFromString(html, 'text/html'));
+                var missing = Object.keys(seasonNums).map(Number).filter(function(s) { return !seasons[s]; });
+                var LIMIT = 6, idx = 0;
+                function worker() {
+                    if (idx >= missing.length) return Promise.resolve();
+                    return fetchSeason(missing[idx++]).then(worker);
+                }
+                var pool = [];
+                for (var i = 0; i < Math.min(LIMIT, missing.length); i++) pool.push(worker());
+                Promise.all(pool).then(function() {
+                    listData = seasons;
+                    var cur = getCurrent();
+                    selectedSeason = (cur && listData[cur.s]) ? cur.s : null;
+                    renderList();
+                });
             }).catch(function() {
                 listPanel.textContent = 'Fehler beim Laden';
             });
@@ -638,7 +686,7 @@
                 });
                 b.onmouseenter = function() { if (s !== selectedSeason) b.style.background = 'rgba(229,9,20,0.4)'; };
                 b.onmouseleave = function() { if (s !== selectedSeason) b.style.background = 'rgba(255,255,255,0.08)'; };
-                b.onclick = function() { selectedSeason = s; renderList(); };
+                b.onclick = function(ev) { if (ev) ev.stopPropagation(); selectedSeason = s; renderList(); };
                 selWrap.appendChild(b);
             });
             listPanel.appendChild(selWrap);
