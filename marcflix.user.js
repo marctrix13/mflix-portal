@@ -1,11 +1,10 @@
 // ==UserScript==
 // @name         marcflix
 // @namespace    http://marcflix
-// @version      1.0
-// @description  marcflix – Autoplay, Kino-Modus & Netflix-Countdown für s.to, serienstream.to, aniworld.to
+// @version      1.3
+// @description  marcflix – Autoplay, Kino-Modus & Netflix-Countdown für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
-// @match        *://s.to/*
 // @match        *://serien.sx/*
 // @match        *://aniworld.to/*
 // @match        *://serienstream.io/*
@@ -19,7 +18,7 @@
 (function () {
     'use strict';
 
-    var MAIN = ['serienstream.to','s.to','serien.sx','aniworld.to','serienstream.io'];
+    var MAIN = ['serienstream.to','serien.sx','aniworld.to','serienstream.io'];
     var PREFIX = 'mf-v1';
 
     function log(...a) { console.log('[marcflix]', ...a); }
@@ -68,6 +67,8 @@
         var ended = false;
         var cdRunning = false;
         var cdInterval = null;
+        var vLen = null;
+        var vPos = 0;
 
         // ═══ TOOLBAR ═══════════════════════════════════════════
         var toolbar = document.createElement('div');
@@ -98,7 +99,138 @@
         }
 
         var kinoBtn = makeToolBtn('⬜ Kino');
+        var skipBtn = makeToolBtn('⏭ Skip');
         var gear = makeToolBtn('⚙');
+
+        // ═══ SLEEP TIMER ══════════════════════════════════════
+        var sleepEnd = null;
+        var sleepInt = null;
+        try {
+            var _se = parseInt(localStorage.getItem('mf-sleep-end'), 10);
+            if (_se && _se > Date.now()) sleepEnd = _se;
+        } catch(_) {}
+
+        function sleepLabel() {
+            if (!sleepEnd) return '💤';
+            var r = Math.max(0, Math.round((sleepEnd - Date.now()) / 1000));
+            var m = Math.floor(r / 60), s = r % 60;
+            return '💤 ' + m + ':' + (s < 10 ? '0' : '') + s;
+        }
+        function armSleep() {
+            if (sleepInt) clearInterval(sleepInt);
+            sleepInt = setInterval(function() {
+                sleepBtn.textContent = sleepLabel();
+                if (sleepEnd && Date.now() >= sleepEnd) fireSleep();
+            }, 1000);
+            sleepBtn.textContent = sleepLabel();
+        }
+        function startSleep(min) {
+            sleepEnd = Date.now() + Math.round(min * 60000);
+            try { localStorage.setItem('mf-sleep-end', String(sleepEnd)); } catch(_) {}
+            armSleep();
+        }
+        function stopSleep() {
+            if (sleepInt) { clearInterval(sleepInt); sleepInt = null; }
+            sleepEnd = null;
+            try { localStorage.removeItem('mf-sleep-end'); } catch(_) {}
+            sleepBtn.textContent = '💤';
+        }
+        function fireSleep() {
+            stopSleep();
+            log('Sleep-Timer: Pause');
+            var p = findPlayer();
+            if (p) { try { p.contentWindow.postMessage(PREFIX + '$sleep$', '*'); } catch(_) {} }
+        }
+
+        var sleepBtn = makeToolBtn('💤');
+        if (sleepEnd) armSleep();
+
+        var sleepPop = document.createElement('div');
+        Object.assign(sleepPop.style, {
+            position:'fixed', top:'32px', right:'8px', zIndex:'100002',
+            background:'rgba(20,20,20,0.95)', color:'#fff', padding:'12px 16px',
+            borderRadius:'6px', fontFamily:'Arial,sans-serif', fontSize:'12px',
+            display:'none', minWidth:'180px', boxShadow:'0 4px 12px rgba(0,0,0,0.4)'
+        });
+        var spTitle = document.createElement('div');
+        spTitle.textContent = 'Sleep-Timer';
+        Object.assign(spTitle.style, { fontWeight:'700', marginBottom:'8px', fontSize:'13px' });
+        sleepPop.appendChild(spTitle);
+
+        var spRow = document.createElement('div');
+        Object.assign(spRow.style, { display:'flex', alignItems:'center', gap:'6px', marginBottom:'8px' });
+        var spInput = document.createElement('input');
+        spInput.type = 'number';
+        spInput.min = '1';
+        spInput.max = '999';
+        spInput.value = '30';
+        Object.assign(spInput.style, { width:'56px', textAlign:'center', fontSize:'11px', background:'rgba(255,255,255,0.08)', color:'#fff', border:'1px solid rgba(255,255,255,0.15)', borderRadius:'3px', padding:'2px 4px' });
+        spRow.appendChild(spInput);
+        var spUnit = document.createElement('span');
+        spUnit.textContent = 'Minuten';
+        Object.assign(spUnit.style, { fontSize:'11px', opacity:'0.6' });
+        spRow.appendChild(spUnit);
+        sleepPop.appendChild(spRow);
+
+        var spPresets = document.createElement('div');
+        Object.assign(spPresets.style, { display:'flex', gap:'4px', marginBottom:'8px' });
+        [15, 30, 45, 60].forEach(function(mv) {
+            var pb = document.createElement('button');
+            pb.textContent = mv;
+            Object.assign(pb.style, {
+                flex:'1', padding:'4px 0', fontSize:'11px', border:'none',
+                borderRadius:'3px', cursor:'pointer',
+                background:'rgba(255,255,255,0.08)', color:'#fff',
+                transition:'background 0.15s ease'
+            });
+            pb.onmouseenter = function() { pb.style.background = 'rgba(229,9,20,0.75)'; };
+            pb.onmouseleave = function() { pb.style.background = 'rgba(255,255,255,0.08)'; };
+            pb.onclick = function() { startSleep(mv); sleepPop.style.display = 'none'; };
+            spPresets.appendChild(pb);
+        });
+        sleepPop.appendChild(spPresets);
+
+        var spActions = document.createElement('div');
+        Object.assign(spActions.style, { display:'flex', gap:'4px' });
+        var spStart = document.createElement('button');
+        spStart.textContent = 'Start';
+        Object.assign(spStart.style, {
+            flex:'1', padding:'5px 0', fontSize:'11px', border:'none',
+            borderRadius:'3px', cursor:'pointer', fontWeight:'600',
+            background:'#e50914', color:'#fff'
+        });
+        spStart.onclick = function() {
+            var v = parseInt(spInput.value, 10);
+            if (isNaN(v) || v < 1) v = 1;
+            if (v > 999) v = 999;
+            startSleep(v);
+            sleepPop.style.display = 'none';
+        };
+        var spStop = document.createElement('button');
+        spStop.textContent = 'Aus';
+        Object.assign(spStop.style, {
+            flex:'1', padding:'5px 0', fontSize:'11px', border:'none',
+            borderRadius:'3px', cursor:'pointer', fontWeight:'600',
+            background:'rgba(255,255,255,0.08)', color:'#fff'
+        });
+        spStop.onclick = function() { stopSleep(); sleepPop.style.display = 'none'; };
+        spActions.appendChild(spStart);
+        spActions.appendChild(spStop);
+        sleepPop.appendChild(spActions);
+
+        document.body.appendChild(sleepPop);
+
+        sleepBtn.onclick = function(e) {
+            e.stopPropagation();
+            var open = sleepPop.style.display !== 'none';
+            sleepPop.style.display = open ? 'none' : 'block';
+            settingsPanel.style.display = 'none';
+        };
+        document.addEventListener('click', function(e) {
+            if (sleepPop.style.display !== 'none' && !sleepPop.contains(e.target) && e.target !== sleepBtn) {
+                sleepPop.style.display = 'none';
+            }
+        });
 
         // ═══ TIMER DISPLAY (bottom left) ═══════════════════════
         var timerDisp = document.createElement('div');
@@ -338,6 +470,53 @@
                 kinoAuto = toggle.checked;
                 var s = loadSet(); s.kinoAuto = kinoAuto; saveSet(s);
             };
+
+            var cutTitle = document.createElement('div');
+            cutTitle.textContent = 'Intro/Outro-Cut (Videolänge-Timer)';
+            Object.assign(cutTitle.style, { marginTop:'12px', fontWeight:'700', marginBottom:'6px', fontSize:'13px' });
+            settingsPanel.appendChild(cutTitle);
+
+            var cutDesc = document.createElement('div');
+            cutDesc.textContent = 'Timer = Videolänge − Intro − Outro, gespeichert pro Serie';
+            Object.assign(cutDesc.style, { marginBottom:'8px', opacity:'0.7', fontSize:'11px' });
+            settingsPanel.appendChild(cutDesc);
+
+            var slugRow = document.createElement('div');
+            var slug = getSlug();
+            slugRow.textContent = slug ? decodeURIComponent(slug).replace(/-/g, ' ') : 'unbekannte Serie';
+            Object.assign(slugRow.style, { marginBottom:'8px', fontSize:'11px', fontStyle:'italic', opacity:'0.9' });
+            settingsPanel.appendChild(slugRow);
+
+            var curCuts = getCuts();
+            function cutRow(labelText, val, onchange) {
+                var row = document.createElement('div');
+                Object.assign(row.style, { display:'flex', alignItems:'center', justifyContent:'space-between', gap:'8px', marginBottom:'4px' });
+                var lab = document.createElement('span');
+                lab.textContent = labelText;
+                row.appendChild(lab);
+                var inp = document.createElement('input');
+                inp.type = 'number';
+                inp.min = '0';
+                inp.max = '1800';
+                inp.step = '5';
+                inp.value = val;
+                Object.assign(inp.style, { width:'56px', textAlign:'center', fontSize:'11px', background:'rgba(255,255,255,0.08)', color:'#fff', border:'1px solid rgba(255,255,255,0.15)', borderRadius:'3px', padding:'2px 4px' });
+                inp.onchange = function() {
+                    var v = parseInt(inp.value, 10);
+                    if (isNaN(v) || v < 0) v = 0;
+                    if (v > 1800) v = 1800;
+                    inp.value = v;
+                    onchange(v);
+                };
+                row.appendChild(inp);
+                settingsPanel.appendChild(row);
+            }
+            cutRow('Intro-Cut (Sek.):', curCuts.intro, function(v) {
+                var c = getCuts(); c.intro = v; saveCuts(c); pushCuts(); recalcTimer();
+            });
+            cutRow('Outro-Cut (Sek.):', curCuts.outro, function(v) {
+                var c = getCuts(); c.outro = v; saveCuts(c); pushCuts(); recalcTimer();
+            });
         })();
         document.body.appendChild(settingsPanel);
 
@@ -347,6 +526,164 @@
         document.addEventListener('click', function(e) {
             if (settingsPanel.style.display !== 'none' && !settingsPanel.contains(e.target) && e.target !== gear) {
                 settingsPanel.style.display = 'none';
+            }
+        });
+
+        // ═══ EPISODEN-LISTE (Dropdown) ═════════════════════════
+        var listBtn = makeToolBtn('📺 Folgen');
+        toolbar.insertBefore(listBtn, kinoBtn);
+
+        var listPanel = document.createElement('div');
+        listPanel.id = 'mf-episode-list';
+        Object.assign(listPanel.style, {
+            position:'fixed', top:'32px', right:'8px', zIndex:'100002',
+            background:'rgba(20,20,20,0.95)', color:'#fff', padding:'12px 16px',
+            borderRadius:'6px', fontFamily:'Arial,sans-serif', fontSize:'12px',
+            display:'none', minWidth:'220px', maxWidth:'320px', maxHeight:'70vh',
+            overflowY:'auto', boxShadow:'0 4px 12px rgba(0,0,0,0.4)'
+        });
+        document.body.appendChild(listPanel);
+
+        var listData = null; // { season: [ {s,e,url} ] }
+        var selectedSeason = null;
+
+        function getWatched() {
+            var slug = getSlug();
+            if (!slug) return {};
+            try {
+                var w = JSON.parse(localStorage.getItem('mf-watched-' + slug));
+                if (w && typeof w === 'object') return w;
+            } catch(_) {}
+            return {};
+        }
+        function markWatched(s, e) {
+            var slug = getSlug();
+            if (!slug) return;
+            var w = getWatched();
+            w[s + '-' + e] = 1;
+            try { localStorage.setItem('mf-watched-' + slug, JSON.stringify(w)); } catch(_) {}
+            renderList();
+        }
+        function isWatched(s, e) {
+            return !!getWatched()[s + '-' + e];
+        }
+        function toAbs(href) {
+            if (href.indexOf('http') === 0) return href;
+            if (href.charAt(0) === '/') return location.origin + href;
+            return location.origin + '/' + href;
+        }
+
+        function loadEpisodeList() {
+            var slug = getSlug();
+            if (!slug) return;
+            listPanel.textContent = 'Lädt...';
+            var url = location.origin + '/serie/' + slug;
+            fetch(url).then(function(r) { return r.text(); }).then(function(html) {
+                var seasons = {};
+                var seen = {};
+                var doc = new DOMParser().parseFromString(html, 'text/html');
+                var links = doc.querySelectorAll('a[href]');
+                for (var i = 0; i < links.length; i++) {
+                    var href = links[i].getAttribute('href') || '';
+                    if (href.indexOf(slug) === -1) continue;
+                    var m = href.match(/staffel-(\d+)\/episode-(\d+)/i);
+                    if (!m) continue;
+                    var s = parseInt(m[1], 10);
+                    var e = parseInt(m[2], 10);
+                    var key = s + '-' + e;
+                    if (seen[key]) continue;
+                    seen[key] = true;
+                    if (!seasons[s]) seasons[s] = [];
+                    seasons[s].push({ s: s, e: e, url: toAbs(href) });
+                }
+                listData = seasons;
+                var cur = getCurrent();
+                selectedSeason = (cur && listData[cur.s]) ? cur.s : null;
+                renderList();
+            }).catch(function() {
+                listPanel.textContent = 'Fehler beim Laden';
+            });
+        }
+
+        function renderList() {
+            listPanel.innerHTML = '';
+            if (!listData) return;
+            var seasonKeys = Object.keys(listData).map(Number).sort(function(a, b) { return a - b; });
+            if (seasonKeys.length === 0) {
+                var empty = document.createElement('div');
+                empty.textContent = 'Keine Folgen gefunden';
+                Object.assign(empty.style, { opacity:'0.7', fontSize:'11px' });
+                listPanel.appendChild(empty);
+                return;
+            }
+            var cur = getCurrent();
+            if (selectedSeason === null || !listData[selectedSeason]) {
+                selectedSeason = (cur && listData[cur.s]) ? cur.s : seasonKeys[0];
+            }
+
+            // Staffel-Auswahl
+            var selWrap = document.createElement('div');
+            Object.assign(selWrap.style, {
+                display:'flex', flexWrap:'wrap', gap:'4px', marginBottom:'8px',
+                paddingBottom:'8px', borderBottom:'1px solid rgba(255,255,255,0.12)'
+            });
+            seasonKeys.forEach(function(s) {
+                var b = document.createElement('button');
+                b.textContent = 'Staffel ' + s;
+                Object.assign(b.style, {
+                    padding:'3px 8px', fontSize:'11px', cursor:'pointer',
+                    border:'none', borderRadius:'3px',
+                    background: s === selectedSeason ? 'rgba(229,9,20,0.7)' : 'rgba(255,255,255,0.08)',
+                    color:'#fff', transition:'background 0.15s ease'
+                });
+                b.onmouseenter = function() { if (s !== selectedSeason) b.style.background = 'rgba(229,9,20,0.4)'; };
+                b.onmouseleave = function() { if (s !== selectedSeason) b.style.background = 'rgba(255,255,255,0.08)'; };
+                b.onclick = function() { selectedSeason = s; renderList(); };
+                selWrap.appendChild(b);
+            });
+            listPanel.appendChild(selWrap);
+
+            var eps = listData[selectedSeason].slice().sort(function(a, b) { return a.e - b.e; });
+            eps.forEach(function(ep) {
+                var watched = isWatched(ep.s, ep.e);
+                var isCur = cur && cur.s === ep.s && cur.e === ep.e;
+                var row = document.createElement('button');
+                row.textContent = (isCur ? '▶ ' : '') + 'E' + ep.e + (watched ? ' ✓' : '');
+                Object.assign(row.style, {
+                    display:'block', width:'100%', textAlign:'left',
+                    padding:'4px 6px', marginBottom:'2px', fontSize:'11px',
+                    border:'none', borderRadius:'3px', cursor:'pointer',
+                    background: isCur ? 'rgba(229,9,20,0.4)' : 'rgba(255,255,255,0.06)',
+                    color: watched ? '#7fd0c0' : '#fff',
+                    transition:'background 0.15s ease'
+                });
+                row.onmouseenter = function() { row.style.background = 'rgba(229,9,20,0.75)'; row.style.color = '#fff'; };
+                row.onmouseleave = function() { row.style.background = isCur ? 'rgba(229,9,20,0.4)' : 'rgba(255,255,255,0.06)'; row.style.color = watched ? '#7fd0c0' : '#fff'; };
+                row.onclick = function() {
+                    listPanel.style.display = 'none';
+                    switchEpisode(ep.url, true);
+                };
+                listPanel.appendChild(row);
+            });
+        }
+
+        listBtn.onclick = function(e) {
+            e.stopPropagation();
+            var open = listPanel.style.display !== 'none';
+            listPanel.style.display = open ? 'none' : 'block';
+            if (!open) {
+                if (listData) {
+                    var cur = getCurrent();
+                    if (cur && listData[cur.s]) selectedSeason = cur.s;
+                    renderList();
+                } else loadEpisodeList();
+                settingsPanel.style.display = 'none';
+                sleepPop.style.display = 'none';
+            }
+        };
+        document.addEventListener('click', function(e) {
+            if (listPanel.style.display !== 'none' && !listPanel.contains(e.target) && e.target !== listBtn) {
+                listPanel.style.display = 'none';
             }
         });
 
@@ -369,6 +706,12 @@
             for (var i = 0; i < kinoHidden.length; i++) kinoHidden[i].style.display = '';
             kinoHidden = [];
         }
+
+        skipBtn.onclick = function() {
+            var n = getNext();
+            if (n) switchEpisode(n, true);
+            else log('Skip: keine nächste Folge gefunden');
+        };
 
         kinoBtn.onclick = function() {
             if (kinoActive) {
@@ -445,10 +788,25 @@
             if (typeof e.data !== 'string') return;
             var a = e.data.split('$');
             if (a[0] !== PREFIX) return;
-            if (a[1] === 'url') { log('Iframe geladen'); ended = false; }
+            if (a[1] === 'url') { log('Iframe geladen'); ended = false; vLen = null; vPos = 0; pushCuts(); }
+            if (a[1] === 'dur' && a[2]) {
+                vLen = parseFloat(a[2]) || 0;
+                if (vLen > 0) {
+                    log('Videolänge: ' + vLen + 's');
+                    var c = getCuts();
+                    var rem = Math.round(vLen - vPos - c.outro);
+                    if (rem < 5) rem = 5;
+                    if (!timerData) startTimer(rem);
+                    else if (!timerData.videoSynced && !cdRunning && !ended) { stopTimer(); startTimer(rem); }
+                    else recalcTimer();
+                }
+            }
+            if (a[1] === 'pos' && a[2]) { vPos = parseFloat(a[2]) || 0; recalcTimer(); }
             if (a[1] === 'ended' && !ended && !cdRunning) {
                 ended = true;
                 stopTimer();
+                var cur = getCurrent();
+                if (cur) markWatched(cur.s, cur.e);
                 var n = getNext();
                 if (n) startEndedCountdown(n);
             }
@@ -458,13 +816,14 @@
         });
 
         // ═══ TIMER ════════════════════════════════════════════
-        function startTimer() {
+        function startTimer(initRemain) {
             if (timerData || cdRunning) return;
-            log('Timer start: ' + timerMin + ' min');
+            var synced = initRemain != null;
+            var total = synced ? Math.max(5, Math.round(initRemain)) : Math.round(timerMin * 60);
+            log('Timer start: ' + total + 's' + (synced ? ' (Videolänge)' : ''));
             timerDisp.style.opacity = '0.5';
-            var total = timerMin * 60, remain = total, paused = false;
             var h = setInterval(tick, 1000);
-            timerData = { remain: remain, paused: paused, h: h };
+            timerData = { remain: total, paused: false, videoSynced: synced, h: h };
             timerData._pause = function() { if (!timerData || timerData.paused) return; timerData.paused = true; clearInterval(timerData.h); timerData.h = null; updateDisp(); };
             timerData._resume = function() { if (!timerData || !timerData.paused) return; timerData.paused = false; timerData.h = setInterval(tick, 1000); updateDisp(); };
             timerData._stop = function() { if (timerData) { clearInterval(timerData.h); timerData = null; timerDisp.textContent = ''; } };
@@ -472,11 +831,10 @@
 
             var barShown = false;
             function tick() {
-                remain--;
-                timerData.remain = remain;
+                timerData.remain--;
                 updateDisp();
 
-                if (remain <= countdownSec && remain > 0) {
+                if (timerData.remain <= countdownSec && timerData.remain > 0) {
                     if (!barShown) {
                         var n = getNext();
                         if (n) {
@@ -487,14 +845,16 @@
                             cdRunning = true;
                         }
                     }
-                    if (barShown) cdCount.textContent = 'startet in ' + remain + 's';
+                    if (barShown) cdCount.textContent = 'startet in ' + timerData.remain + 's';
                 }
 
-                if (remain <= 0) {
+                if (timerData.remain <= 0) {
                     timerData._stop();
                     cdBar.style.display = 'none';
                     cdRunning = false;
                     if (cdBar._nextUrl) {
+                        var cur = getCurrent();
+                        if (cur) markWatched(cur.s, cur.e);
                         switchEpisode(cdBar._nextUrl, true);
                     }
                     cdBar._nextUrl = null;
@@ -502,15 +862,52 @@
             }
 
             function updateDisp() {
-                var m = Math.floor(remain / 60);
-                var s = remain % 60;
-                timerDisp.textContent = (paused ? '⏸ ' : '⏱ ') + m + ':' + (s < 10 ? '0' : '') + s;
+                if (!timerData) return;
+                var r = timerData.remain;
+                var m = Math.floor(r / 60);
+                var s = r % 60;
+                timerDisp.textContent = (timerData.paused ? '⏸ ' : '⏱ ') + m + ':' + (s < 10 ? '0' : '') + s;
             }
         }
 
         function stopTimer() { if (timerData) timerData._stop(); }
 
         // ═══ NAVIGATION ═══════════════════════════════════════
+        function getSlug() {
+            var m = location.pathname.match(/\/serie\/([^/]+)/i);
+            return m ? m[1] : null;
+        }
+
+        function getCuts() {
+            var slug = getSlug();
+            if (!slug) return { intro: 0, outro: 0 };
+            try {
+                var c = JSON.parse(localStorage.getItem('mf-cuts-' + slug));
+                if (c && typeof c.intro === 'number') return { intro: c.intro || 0, outro: c.outro || 0 };
+            } catch(_) {}
+            return { intro: 0, outro: 0 };
+        }
+
+        function saveCuts(c) {
+            var slug = getSlug();
+            if (!slug) return;
+            try { localStorage.setItem('mf-cuts-' + slug, JSON.stringify(c)); } catch(_) {}
+        }
+
+        function pushCuts() {
+            var c = getCuts();
+            var p = findPlayer();
+            if (p) { try { p.contentWindow.postMessage(PREFIX + '$cuts$' + c.intro + '$' + c.outro, '*'); } catch(_) {} }
+        }
+
+        function recalcTimer() {
+            if (!vLen || !timerData || !timerData.videoSynced || cdRunning || ended) return;
+            var c = getCuts();
+            var rem = Math.round(vLen - vPos - c.outro);
+            if (rem < 1) rem = 1;
+            if (Math.abs(timerData.remain - rem) > 3) timerData.remain = rem;
+        }
+
         function getCurrent() {
             var m = location.pathname.match(/staffel-(\d+)\/episode-(\d+)/i);
             return m ? { s: +m[1], e: +m[2] } : null;
@@ -575,14 +972,34 @@
         var code = [
             '(function(){',
             'var P="' + PREFIX + '";',
+            'var cuts={i:0,o:0};',
             'function send(m){window.top.postMessage(P+"$"+m,"*");}',
             'send("url");',
             'window.addEventListener("message",function(e){',
                 'if(typeof e.data!=="string")return;',
                 'var a=e.data.split("$");',
-                'if(a[0]!==P||a[1]!=="navigate"||!a[2])return;',
-                'window.location.href=a[2];',
+                'if(a[0]!==P)return;',
+                'if(a[1]==="navigate"&&a[2]){window.location.href=a[2];return;}',
+                'if(a[1]==="cuts"){cuts.i=parseFloat(a[2])||0;cuts.o=parseFloat(a[3])||0;}',
+                'if(a[1]==="sleep"){try{jwplayer().pause(true);}catch(_){}var sv=getV();if(sv){try{sv.pause();}catch(_){}}}',
             '});',
+            'var lastDur=0;',
+            'function getV(){try{return document.querySelector("video");}catch(_){return null;}}',
+            'function sendDur(){var v=getV();if(v&&v.duration&&isFinite(v.duration)&&Math.abs(v.duration-lastDur)>0.5){lastDur=v.duration;send("dur$"+Math.round(v.duration));}}',
+            'function onVPlay(){var v=getV();if(!v)return;if(cuts.i>0&&v.currentTime<cuts.i&&!v.__mfxSkip){v.__mfxSkip=true;try{v.currentTime=cuts.i;}catch(_){}}}',
+            'function sendPos(){var v=getV();if(v&&v.currentTime)send("pos$"+Math.round(v.currentTime));}',
+            'function hookV(){var v=getV();if(!v)return false;if(v.__mfx)return true;v.__mfx=true;',
+                'v.addEventListener("durationchange",sendDur);',
+                'v.addEventListener("loadedmetadata",sendDur);',
+                'v.addEventListener("play",onVPlay);',
+                'v.addEventListener("seeked",sendPos);',
+                'v.addEventListener("seeking",sendPos);',
+                'v.addEventListener("waiting",function(){send("pause");});',
+                'v.addEventListener("playing",function(){send("resume");});',
+                'sendDur();',
+                'setInterval(function(){if(v.duration)sendDur();sendPos();},5000);',
+                'return true;}',
+            'var hvT=0;var hv=setInterval(function(){hvT++;if(hookV()||hvT>20)clearInterval(hv);},1000);',
             'function tryPlay(){',
                 'try{var p=jwplayer();if(p)p.play(true);}catch(_){}',
                 'var v=document.querySelector("video");',
