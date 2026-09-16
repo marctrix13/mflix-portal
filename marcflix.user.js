@@ -1,13 +1,16 @@
 // ==UserScript==
 // @name         marcflix
 // @namespace    http://marcflix
-// @version      1.3
+// @version      2.4
 // @description  marcflix – Autoplay, Kino-Modus & Netflix-Countdown für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
 // @match        *://serien.sx/*
+// @match        *://s.to/*
 // @match        *://aniworld.to/*
 // @match        *://serienstream.io/*
+// @match        *://serienstream.cloud/*
+// @match        *://serienstream.cx/*
 // @match        *://*/*
 // @icon         https://serienstream.to/favicon.ico
 // @license      MIT
@@ -18,7 +21,7 @@
 (function () {
     'use strict';
 
-    var MAIN = ['serienstream.to','serien.sx','aniworld.to','serienstream.io'];
+    var MAIN = ['serienstream.to','serien.sx','s.to','aniworld.to','serienstream.io','serienstream.cloud','serienstream.cx'];
     var PREFIX = 'mf-v1';
 
     function log(...a) { console.log('[marcflix]', ...a); }
@@ -533,6 +536,9 @@
         var listBtn = makeToolBtn('📺 Folgen');
         toolbar.insertBefore(listBtn, kinoBtn);
 
+        var randBtn = makeToolBtn('🎲 Zufall');
+        toolbar.insertBefore(randBtn, kinoBtn);
+
         var listPanel = document.createElement('div');
         listPanel.id = 'mf-episode-list';
         Object.assign(listPanel.style, {
@@ -544,8 +550,12 @@
         });
         document.body.appendChild(listPanel);
 
-        var listData = null; // { season: [ {s,e,url} ] }
+        var listData = null; // { season: [ {s,e,url,name} ] }
         var selectedSeason = null;
+        var randomPending = false;
+        var listLoading = false;
+        var fetchedSeasons = {};
+        var fillSeason = null;
 
         function getWatched() {
             var slug = getSlug();
@@ -580,7 +590,7 @@
                     var h = links[i].getAttribute('href') || '';
                     if (slug && h.indexOf(slug) === -1) continue;
                     var m = h.match(/staffel-(\d+)/i);
-                    if (m) nums[parseInt(m[1], 10)] = true;
+                    if (m) { var sn = parseInt(m[1], 10); if (sn > 0) nums[sn] = true; }
                 }
                 var selects = doc.querySelectorAll('select');
                 for (var s = 0; s < selects.length; s++) {
@@ -589,9 +599,9 @@
                     var opts = selects[s].querySelectorAll('option');
                     for (var o = 0; o < opts.length; o++) {
                         var v = opts[o].getAttribute('value');
-                        if (v && /^\d+$/.test(v)) { nums[parseInt(v, 10)] = true; continue; }
+                        if (v && /^\d+$/.test(v)) { var sn = parseInt(v, 10); if (sn > 0) nums[sn] = true; continue; }
                         var tm = (opts[o].textContent || '').match(/(\d+)/);
-                        if (tm) nums[parseInt(tm[1], 10)] = true;
+                        if (tm) { var sn2 = parseInt(tm[1], 10); if (sn2 > 0) nums[sn2] = true; }
                     }
                 }
             } catch(_) {}
@@ -600,13 +610,102 @@
         function loadEpisodeList() {
             var slug = getSlug();
             if (!slug) return;
-            listPanel.textContent = 'Lädt...';
+            if (listLoading) return;
+            listLoading = true;
+            if (!listData) listPanel.textContent = 'Lädt...';
             var seasons = {};
             var seen = {};
             var seasonNums = {};
+            var sampleHTML = '';
 
+            function cleanTitle(raw) {
+                var t = (raw || '').replace(/[←→↔»«]/g, ' ').replace(/\s+/g, ' ').trim();
+                if (!t) return '';
+                if (/^(?:(?:staffel|season)\s*\d+\s*[-–—:·•]?\s*(?:episode|folge|e)?\s*\d+|s\s*\d+\s*e\s*\d+|folge\s*\d+|episode\s*\d+|\d+)$/i.test(t)) return '';
+                t = t.replace(/^\s*(?:s\s*\d+\s*e\s*\d+|s\d+\s*e\d+|(?:folge|episode)\s*\d+)\s*[:\.\-–—·•]?\s*/i, '');
+                t = t.replace(/\s*\([^()]*\)\s*$/g, '');
+                return t.trim();
+            }
+            function extractEpName(a, s, e) {
+                var candidates = [];
+                try {
+                    var strong = a.querySelector('strong');
+                    if (strong) candidates.push(strong.textContent);
+                    var td = a.closest('.seasonEpisodeTitle');
+                    if (td) { var st = td.querySelector('strong'); if (st) candidates.push(st.textContent); }
+                    var eg = a.querySelector('.episodeGermanTitle, .episode-title-ger');
+                    if (eg) candidates.push(eg.textContent);
+                    var row = a.closest('tr') || a.closest('.episode-row');
+                    if (row) {
+                        var ger = row.querySelector('.episode-title-ger, .episodeGermanTitle, .seasonEpisodeTitle strong');
+                        if (ger) {
+                            candidates.push(ger.textContent);
+                            if (ger.getAttribute('title')) candidates.push(ger.getAttribute('title'));
+                        }
+                    }
+                    var re = new RegExp('s\\s*0*' + s + '\\s*e\\s*0*' + e + '(?!\\d)', 'i');
+                    var node = a;
+                    for (var d = 0; d < 6 && node; d++, node = node.parentElement) {
+                        var hs = node.querySelectorAll('h2, h3, h4');
+                        for (var k = 0; k < hs.length; k++) {
+                            if (re.test(hs[k].textContent || '')) candidates.push(hs[k].textContent);
+                        }
+                    }
+                    candidates.push(a.textContent);
+                    var title = a.getAttribute('title');
+                    if (title) candidates.push(title);
+                } catch(_) {}
+                for (var i = 0; i < candidates.length; i++) {
+                    var name = cleanTitle(candidates[i]);
+                    if (name) return name;
+                }
+                return '';
+            }
+            function addEp(s, e, url, name) {
+                if (!s || s === 0 || !e) return;
+                var key = s + '-' + e;
+                if (!seen[key]) {
+                    seen[key] = true;
+                    if (!seasons[s]) seasons[s] = [];
+                    seasons[s].push({ s: s, e: e, url: url, name: name || '' });
+                } else if (name) {
+                    for (var j = 0; j < seasons[s].length; j++) {
+                        if (seasons[s][j].e === e) {
+                            if (!seasons[s][j].name) seasons[s][j].name = name;
+                            break;
+                        }
+                    }
+                }
+            }
+            function parseEpisodeRows(doc) {
+                var rows = doc.querySelectorAll('tr.episode-row, tr[onclick*="staffel-"], tr.seasonEpisodeTitle, td.seasonEpisodeTitle');
+                for (var i = 0; i < rows.length; i++) {
+                    var row = rows[i];
+                    var blob = (row.getAttribute('onclick') || '') + ' ' + (row.innerHTML || '');
+                    var m = blob.match(/staffel-(\d+)\/episode-(\d+)/i);
+                    if (!m) continue;
+                    var s = parseInt(m[1], 10);
+                    var e = parseInt(m[2], 10);
+                    var href = '';
+                    var a = row.querySelector('a[href*="/staffel-"]');
+                    if (a) href = a.getAttribute('href') || '';
+                    if (!href) {
+                        var om = (row.getAttribute('onclick') || '').match(/['"]([^'"]*staffel-\d+\/episode-\d+[^'"]*)['"]/i);
+                        if (om) href = om[1];
+                    }
+                    if (!href) continue;
+                    var ger = row.querySelector('.episode-title-ger, .episodeGermanTitle, .seasonEpisodeTitle strong, strong.episode-title-ger, strong');
+                    var name = '';
+                    if (ger) {
+                        name = cleanTitle(ger.textContent);
+                        if (!name) name = cleanTitle(ger.getAttribute('title'));
+                    }
+                    addEp(s, e, toAbs(href), name);
+                }
+            }
             function parseEpisodes(doc) {
                 collectSeasonNums(doc, seasonNums, slug);
+                parseEpisodeRows(doc);
                 var links = doc.querySelectorAll('a[href]');
                 for (var i = 0; i < links.length; i++) {
                     var href = links[i].getAttribute('href') || '';
@@ -614,43 +713,111 @@
                     var m = href.match(/staffel-(\d+)\/episode-(\d+)/i);
                     if (!m) continue;
                     var s = parseInt(m[1], 10);
+                    if (s === 0) continue;
                     var e = parseInt(m[2], 10);
-                    var key = s + '-' + e;
-                    if (seen[key]) continue;
-                    seen[key] = true;
-                    if (!seasons[s]) seasons[s] = [];
-                    seasons[s].push({ s: s, e: e, url: toAbs(href) });
+                    var name = extractEpName(links[i], s, e);
+                    if (!sampleHTML) {
+                        var par = links[i].parentElement;
+                        if (par && par.querySelector('h2, h3, h4, .episode-title-ger, .seasonEpisodeTitle')) sampleHTML = par.outerHTML;
+                        else if (name || links[i].getAttribute('title') || links[i].querySelector('strong')) sampleHTML = links[i].outerHTML;
+                    }
+                    addEp(s, e, toAbs(href), name);
                 }
+                collectHeadings(doc);
+            }
+
+            function collectHeadings(doc) {
+                try {
+                    var hs = doc.querySelectorAll('h2, h3, h4');
+                    for (var i = 0; i < hs.length; i++) {
+                        var txt = hs[i].textContent || '';
+                        var m = txt.match(/s\s*(\d+)\s*e\s*(\d+)/i) || txt.match(/\bs(\d+)e(\d+)\b/i);
+                        if (!m) continue;
+                        var s = parseInt(m[1], 10);
+                        var e = parseInt(m[2], 10);
+                        var name = cleanTitle(txt);
+                        if (!name || !seasons[s]) continue;
+                        for (var j = 0; j < seasons[s].length; j++) {
+                            if (seasons[s][j].e === e && !seasons[s][j].name) { seasons[s][j].name = name; break; }
+                        }
+                    }
+                } catch(_) {}
             }
 
             function fetchSeason(n) {
-                return fetch(location.origin + '/serie/' + slug + '/staffel-' + n)
+                var base = getSeriesBase();
+                if (!base || fetchedSeasons[n]) return Promise.resolve();
+                fetchedSeasons[n] = true;
+                return fetch(location.origin + base + '/staffel-' + n)
                     .then(function(r) { return r.text(); })
                     .then(function(html) { parseEpisodes(new DOMParser().parseFromString(html, 'text/html')); })
-                    .catch(function() {});
+                    .catch(function() { fetchedSeasons[n] = false; });
             }
 
-            try { parseEpisodes(document); } catch(_) {}
+            function seasonNeedsTitles(s) {
+                if (!s) return false;
+                if (!seasons[s] || !seasons[s].length) return true;
+                for (var i = 0; i < seasons[s].length; i++) { if (!seasons[s][i].name) return true; }
+                return false;
+            }
 
-            fetch(location.origin + '/serie/' + slug).then(function(r) { return r.text(); }).then(function(html) {
-                parseEpisodes(new DOMParser().parseFromString(html, 'text/html'));
-                var missing = Object.keys(seasonNums).map(Number).filter(function(s) { return !seasons[s]; });
-                var LIMIT = 6, idx = 0;
-                function worker() {
-                    if (idx >= missing.length) return Promise.resolve();
-                    return fetchSeason(missing[idx++]).then(worker);
-                }
-                var pool = [];
-                for (var i = 0; i < Math.min(LIMIT, missing.length); i++) pool.push(worker());
-                Promise.all(pool).then(function() {
-                    listData = seasons;
-                    var cur = getCurrent();
+            function publishList() {
+                listData = seasons;
+                var cur = getCurrent();
+                if (selectedSeason === null || !listData[selectedSeason]) {
                     selectedSeason = (cur && listData[cur.s]) ? cur.s : null;
-                    renderList();
+                }
+                var total = 0, named = 0, sample = '';
+                Object.keys(seasons).forEach(function(s) {
+                    seasons[s].forEach(function(ep) {
+                        total++;
+                        if (ep.name) { named++; if (!sample) sample = ep.name; }
+                    });
                 });
+                log('Folgen geladen: ' + total + ', mit Titel: ' + named + (sample ? ' (' + sample + ')' : ''));
+                if (named < total && sampleHTML) log('Beispiel-Episodenlink:', sampleHTML);
+                renderList();
+                if (randomPending) { randomPending = false; pickRandom(); }
+            }
+
+            fillSeason = function(n) {
+                if (!n || !seasonNeedsTitles(n)) return;
+                fetchSeason(n).then(function() { publishList(); });
+            };
+
+            try { parseEpisodes(document); } catch(_) {}
+            if (Object.keys(seasons).length) publishList();
+
+            var cur0 = getCurrent();
+            var first = (cur0 && cur0.s && seasonNeedsTitles(cur0.s)) ? fetchSeason(cur0.s) : Promise.resolve();
+            first.then(function() {
+                publishList();
+                var base = getSeriesBase();
+                if (!base) return null;
+                return fetch(location.origin + base).then(function(r) { return r.text(); });
+            }).then(function(html) {
+                if (html) parseEpisodes(new DOMParser().parseFromString(html, 'text/html'));
+                publishList();
+                listLoading = false;
             }).catch(function() {
-                listPanel.textContent = 'Fehler beim Laden';
+                if (!listData) listPanel.textContent = 'Fehler beim Laden';
+                else publishList();
+                listLoading = false;
+                randomPending = false;
             });
+        }
+
+        function pickRandom() {
+            if (!listData) return;
+            var keys = Object.keys(listData).map(Number).filter(function(s) {
+                return listData[s] && listData[s].length > 0;
+            });
+            if (keys.length === 0) { log('Zufall: keine Folgen gefunden'); return; }
+            var s = keys[Math.floor(Math.random() * keys.length)];
+            var eps = listData[s];
+            var ep = eps[Math.floor(Math.random() * eps.length)];
+            log('Zufall: Staffel ' + s + ', Episode ' + ep.e);
+            switchEpisode(ep.url, true);
         }
 
         function renderList() {
@@ -686,7 +853,12 @@
                 });
                 b.onmouseenter = function() { if (s !== selectedSeason) b.style.background = 'rgba(229,9,20,0.4)'; };
                 b.onmouseleave = function() { if (s !== selectedSeason) b.style.background = 'rgba(255,255,255,0.08)'; };
-                b.onclick = function(ev) { if (ev) ev.stopPropagation(); selectedSeason = s; renderList(); };
+                b.onclick = function(ev) {
+                    if (ev) ev.stopPropagation();
+                    selectedSeason = s;
+                    renderList();
+                    if (fillSeason) fillSeason(s);
+                };
                 selWrap.appendChild(b);
             });
             listPanel.appendChild(selWrap);
@@ -696,7 +868,14 @@
                 var watched = isWatched(ep.s, ep.e);
                 var isCur = cur && cur.s === ep.s && cur.e === ep.e;
                 var row = document.createElement('button');
-                row.textContent = (isCur ? '▶ ' : '') + 'E' + ep.e + (watched ? ' ✓' : '');
+                row.textContent = (isCur ? '▶ ' : '') + 'E' + ep.e;
+                if (ep.name) {
+                    var nameSpan = document.createElement('span');
+                    nameSpan.textContent = '  ' + ep.name;
+                    Object.assign(nameSpan.style, { opacity:'0.7', fontSize:'10px', fontStyle:'italic' });
+                    row.appendChild(nameSpan);
+                }
+                if (watched) row.appendChild(document.createTextNode(' ✓'));
                 Object.assign(row.style, {
                     display:'block', width:'100%', textAlign:'left',
                     padding:'4px 6px', marginBottom:'2px', fontSize:'11px',
@@ -734,6 +913,19 @@
                 listPanel.style.display = 'none';
             }
         });
+
+        randBtn.onclick = function(e) {
+            e.stopPropagation();
+            settingsPanel.style.display = 'none';
+            sleepPop.style.display = 'none';
+            listPanel.style.display = 'none';
+            if (listData) {
+                pickRandom();
+            } else {
+                randomPending = true;
+                loadEpisodeList();
+            }
+        };
 
         // ═══ KINO ══════════════════════════════════════════════
         var kinoHidden = [];
@@ -783,13 +975,13 @@
         });
 
         function findPlayer() {
+            var pick = document.querySelector('iframe#player-iframe, .inSiteWebStream iframe, iframe[src*="/r?"], iframe[src*="voe"], iframe[src*="player"], iframe[src*="embed"]');
+            if (pick) return pick;
             var iframes = document.querySelectorAll('iframe');
-            for (var i = 0; i < iframes.length; i++) {
-                var s = (iframes[i].src||'').toLowerCase();
-                if (s.includes('voe') || s.includes('player')) return iframes[i];
-            }
             var best = null, bestW = 0;
             for (var i = 0; i < iframes.length; i++) {
+                var s = (iframes[i].src || '').toLowerCase();
+                if (s.indexOf('facebook') !== -1 || s.indexOf('twitter') !== -1) continue;
                 var w = iframes[i].offsetWidth;
                 if (w > bestW) { bestW = w; best = iframes[i]; }
             }
@@ -921,9 +1113,16 @@
         function stopTimer() { if (timerData) timerData._stop(); }
 
         // ═══ NAVIGATION ═══════════════════════════════════════
-        function getSlug() {
-            var m = location.pathname.match(/\/serie\/([^/]+)/i);
+        function getSeriesBase() {
+            var m = location.pathname.match(/(.*)\/staffel-\d+(?:\/episode-\d+)?/i);
             return m ? m[1] : null;
+        }
+
+        function getSlug() {
+            var base = getSeriesBase();
+            if (!base) return null;
+            var parts = base.split('/');
+            return parts[parts.length - 1] || null;
         }
 
         function getCuts() {
@@ -964,17 +1163,17 @@
         function getNext() {
             var cur = getCurrent();
             if (!cur) return null;
-            var m = location.pathname.match(/\/serie\/([^/]+)/i);
-            if (!m) return null;
-            return location.origin + '/serie/' + m[1] + '/staffel-' + cur.s + '/episode-' + (cur.e + 1);
+            var base = getSeriesBase();
+            if (!base) return null;
+            return location.origin + base + '/staffel-' + cur.s + '/episode-' + (cur.e + 1);
         }
 
         function nextSeasonUrl() {
             var cur = getCurrent();
             if (!cur) return null;
-            var m = location.pathname.match(/\/serie\/([^/]+)/i);
-            if (!m) return null;
-            return location.origin + '/serie/' + m[1] + '/staffel-' + (cur.s + 1) + '/episode-1';
+            var base = getSeriesBase();
+            if (!base) return null;
+            return location.origin + base + '/staffel-' + (cur.s + 1) + '/episode-1';
         }
 
         function switchEpisode(url, tryNextSeason) {
@@ -990,7 +1189,20 @@
             fetch(url).then(function(r) { return r.text(); }).then(function(html) {
                 var doc = new DOMParser().parseFromString(html, 'text/html');
                 var iframe = doc.querySelector('iframe[src*="/r?"], iframe[src*="voe"], iframe[src*="player"], iframe[src*="embed"]');
-                if (!iframe) {
+                var redirectUrl = iframe ? (iframe.getAttribute('src') || '') : '';
+                if (!redirectUrl) {
+                    var host = doc.querySelector('a.watchEpisode[href*="/redirect/"][title*="VOE"], li[data-link-target*="/redirect/"] .icon.VOE, a.watchEpisode .icon.VOE');
+                    if (host) {
+                        if (host.tagName !== 'A') host = host.closest('a[href*="/redirect/"], li[data-link-target]');
+                        if (host) redirectUrl = host.getAttribute('href') || host.getAttribute('data-link-target') || '';
+                    }
+                    if (!redirectUrl) {
+                        var any = doc.querySelector('a.watchEpisode[href*="/redirect/"], [data-link-target*="/redirect/"]');
+                        if (any) redirectUrl = any.getAttribute('href') || any.getAttribute('data-link-target') || '';
+                    }
+                }
+                if (redirectUrl && redirectUrl.startsWith('/')) redirectUrl = location.origin + redirectUrl;
+                if (!redirectUrl) {
                     if (tryNextSeason) {
                         var ns = nextSeasonUrl();
                         if (ns) { log('Kein Iframe, versuche Staffel: ' + ns); loadPlayer(ns, false); return; }
@@ -998,12 +1210,24 @@
                     log('Kein Iframe und keine nächste Staffel – Stopp');
                     return;
                 }
-                var redirectUrl = iframe.src;
-                if (redirectUrl.startsWith('/')) redirectUrl = location.origin + redirectUrl;
                 fetch(redirectUrl, {redirect: 'manual'}).then(function(r) {
                     var loc = r.headers.get('Location');
-                    var voeUrl = (loc && loc.includes('voe')) ? (loc.startsWith('http') ? loc : new URL(loc, redirectUrl).href) : null;
-                    if (!voeUrl) { log('Keine VOE-URL'); location.href = url; return; }
+                    var voeUrl = (loc && /voe/i.test(loc)) ? (loc.startsWith('http') ? loc : new URL(loc, redirectUrl).href) : null;
+                    if (!voeUrl) {
+                        return r.text().then(function(body) {
+                            var t = body || '';
+                            var i = t.toLowerCase().indexOf('voe.');
+                            if (i < 0) return null;
+                            var start = t.lastIndexOf('http', i);
+                            if (start < 0) return null;
+                            var end = start;
+                            while (end < t.length && !/\s|"|'|>|</.test(t.charAt(end))) end++;
+                            return t.slice(start, end);
+                        }).catch(function() { return null; });
+                    }
+                    return voeUrl;
+                }).then(function(voeUrl) {
+                    if (!voeUrl) { log('Keine VOE-URL, voller Reload'); location.href = url; return; }
                     log('VOE:', voeUrl);
                     var player = findPlayer();
                     if (player) {
