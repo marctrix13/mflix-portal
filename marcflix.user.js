@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         mflix
 // @namespace    http://mflix
-// @version      3.1
+// @version      3.2
 // @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown & Shuffle für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
@@ -17,6 +17,17 @@
 // @grant        none
 // @run-at       document-start
 // ==/UserScript==
+
+// ── Changelog ─────────────────────────────────────────────────────────────
+// 3.2  Staffel-Erkennung robust gemacht (Ursache "nicht alle Staffeln werden
+//      geladen"): Staffel-Pills der Seite (#season-nav, data-season-pill,
+//      Linktext) werden gelesen, nicht mehr nur "/staffel-N" im href;
+//      zusätzlich Link- und <select>-Fallbacks. Fehlende Staffeln hinter der
+//      höchsten bekannten Nummer werden per fetch-Probe nachgeladen (gedeckelt,
+//      einmal pro Serie und Tab-Session). Staffel-Fehler sind nicht mehr still:
+//      Panel zeigt einen Hinweis, erneutes Antippen versucht es nochmal.
+// 3.1  Doppelstart-Schutz (zwei parallele Tampermonkey-Instanzen), Logo/Buttons.
+// 3.0  Episodenliste, Sleep-Timer, Intro-/Outro-Schnitt, Shuffle.
 
 (function () {
     'use strict';
@@ -715,6 +726,8 @@
         var fetchedSeasons = {};
         var fillSeason = null;
         var seasonLoading = {};
+        var seasonFail = {};          // Staffel: letzter Ladeversuch fehlgeschlagen
+        var seasonProbeRunning = false;
 
         function getWatched() {
             var slug = getSlug();
@@ -743,14 +756,30 @@
         }
 
         function collectSeasonNums(doc, nums, slug) {
+            function addNum(v) {
+                var n = parseInt(v, 10);
+                if (n > 0 && n < 100) nums[n] = true;
+            }
             try {
+                // 1) Staffel-Navigation der Seite: "#season-nav"-Pills bzw. Elemente mit
+                //    data-season-pill. Die Staffelnummer steht dort im Attribut oder im
+                //    Linktext, nicht zwingend im href (Variante je nach Seitenlayout).
+                var pills = doc.querySelectorAll('#season-nav a, [data-season-pill]');
+                for (var p = 0; p < pills.length; p++) {
+                    var attr = pills[p].getAttribute('data-season-pill') || pills[p].getAttribute('data-season') || '';
+                    if (/^\d+$/.test(attr)) { addNum(attr); continue; }
+                    var pt = (pills[p].textContent || '').trim().match(/^(?:staffel|season|s)?\s*(\d{1,2})$/i);
+                    if (pt) addNum(pt[1]);
+                }
+                // 2) Links mit /staffel-N (alte und neue Seitenstruktur).
                 var links = doc.querySelectorAll('a[href]');
                 for (var i = 0; i < links.length; i++) {
                     var h = links[i].getAttribute('href') || '';
                     if (slug && h.indexOf(slug) === -1) continue;
                     var m = h.match(/staffel-(\d+)/i);
-                    if (m) { var sn = parseInt(m[1], 10); if (sn > 0) nums[sn] = true; }
+                    if (m) addNum(m[1]);
                 }
+                // 3) Fallback für ältere Varianten: <select> mit Staffel-/Season-Bezug.
                 var selects = doc.querySelectorAll('select');
                 for (var s = 0; s < selects.length; s++) {
                     var meta = ((selects[s].id || '') + ' ' + (selects[s].className || '') + ' ' + (selects[s].getAttribute('name') || '')).toLowerCase();
@@ -758,9 +787,9 @@
                     var opts = selects[s].querySelectorAll('option');
                     for (var o = 0; o < opts.length; o++) {
                         var v = opts[o].getAttribute('value');
-                        if (v && /^\d+$/.test(v)) { var sn = parseInt(v, 10); if (sn > 0) nums[sn] = true; continue; }
+                        if (v && /^\d+$/.test(v)) { addNum(v); continue; }
                         var tm = (opts[o].textContent || '').match(/(\d+)/);
-                        if (tm) { var sn2 = parseInt(tm[1], 10); if (sn2 > 0) nums[sn2] = true; }
+                        if (tm) addNum(tm[1]);
                     }
                 }
             } catch(_) {}
@@ -905,12 +934,64 @@
 
             function fetchSeason(n) {
                 var base = getSeriesBase();
-                if (!base || fetchedSeasons[n]) return Promise.resolve();
+                if (!base || fetchedSeasons[n]) return Promise.resolve(false);
                 fetchedSeasons[n] = true;
-                return fetch(location.origin + base + '/staffel-' + n)
-                    .then(function(r) { return r.text(); })
-                    .then(function(html) { parseEpisodes(new DOMParser().parseFromString(html, 'text/html')); })
-                    .catch(function() { fetchedSeasons[n] = false; });
+                return fetch(location.origin + base + '/staffel-' + n, { credentials: 'same-origin', headers: { 'Accept': 'text/html' } })
+                    .then(function(r) {
+                        if (!r.ok) throw new Error('HTTP ' + r.status);
+                        return r.text();
+                    })
+                    .then(function(html) {
+                        parseEpisodes(new DOMParser().parseFromString(html, 'text/html'));
+                        if (!seasons[n] || !seasons[n].length) {
+                            // Seite kam an, aber keine Folgen: Retry beim nächsten Antippen erlauben.
+                            fetchedSeasons[n] = false;
+                            seasonFail[n] = true;
+                            return false;
+                        }
+                        seasonFail[n] = false;
+                        return true;
+                    })
+                    .catch(function() {
+                        fetchedSeasons[n] = false;   // Netzwerk-/HTTP-Fehler: nächster Klick versucht es erneut
+                        seasonFail[n] = true;
+                        return false;
+                    });
+            }
+
+            // Nachlade-Prüfung: hinter der höchsten bekannten Staffel können Staffeln
+            // liegen, die die Navigation der Seite nicht (oder anders) ausliefert.
+            // Läuft einmal pro Serie und Tab-Session, sequenziell, gedeckelt.
+            function probeSeasons() {
+                if (seasonProbeRunning) return;
+                var key = PREFIX + '-maxseason-' + slug;
+                try { if (sessionStorage.getItem(key)) return; } catch(_) {}
+                var nums = [];
+                for (var k in seasons) { var kn = parseInt(k, 10); if (kn > 0) nums.push(kn); }
+                if (!nums.length) return;                 // ohne bekannte Staffel nicht raten
+                var start = Math.max.apply(null, nums);
+                var tries = 0, miss = 0;
+                seasonProbeRunning = true;
+                (function step(n) {
+                    if (n > 99 || ++tries > 40) { seasonProbeRunning = false; return; }
+                    fetchSeason(n).then(function() {
+                        var found = (seasons[n] || []).length;
+                        if (found) {
+                            miss = 0;
+                            log('Staffel ' + n + ' zusätzlich gefunden (' + found + ' Folgen)');
+                            publishList();
+                            step(n + 1);
+                            return;
+                        }
+                        // Zwei Fehlversuche in Folge = Ende der Serie.
+                        if (++miss < 2) { step(n + 1); return; }
+                        try { sessionStorage.setItem(key, String(n - miss)); } catch(_) {}
+                        fetchedSeasons[n] = false;
+                        seasonProbeRunning = false;
+                        log('Staffel-Prüfung: letzte Staffel = ' + (n - miss));
+                        publishList();
+                    }).catch(function() { seasonProbeRunning = false; });
+                })(start + 1);
             }
 
             function seasonNeedsTitles(s) {
@@ -937,6 +1018,7 @@
                     });
                 });
                 log('Folgen geladen: ' + total + ', mit Titel: ' + named + (sample ? ' (' + sample + ')' : ''));
+                log('Staffeln erkannt: ' + Object.keys(seasons).map(Number).sort(function(a, b) { return a - b; }).join(', '));
                 if (named < total && sampleHTML) log('Beispiel-Episodenlink:', sampleHTML);
                 renderList();
             }
@@ -961,10 +1043,12 @@
                 if (html) parseEpisodes(new DOMParser().parseFromString(html, 'text/html'));
                 publishList();
                 listLoading = false;
+                probeSeasons();
             }).catch(function() {
                 if (!listData) listPanel.textContent = 'Fehler beim Laden';
                 else publishList();
                 listLoading = false;
+                probeSeasons();
             });
         }
 
@@ -1013,7 +1097,7 @@
 
             if (!listData[selectedSeason] || !listData[selectedSeason].length) {
                 var emptyEp = document.createElement('div');
-                emptyEp.textContent = seasonLoading[selectedSeason] ? 'Staffel ' + selectedSeason + ' wird geladen…' : 'Staffel ' + selectedSeason + ' antippen, um Folgen zu laden';
+                emptyEp.textContent = seasonLoading[selectedSeason] ? 'Staffel ' + selectedSeason + ' wird geladen…' : (seasonFail[selectedSeason] ? 'Staffel ' + selectedSeason + ': Laden fehlgeschlagen – erneut antippen' : 'Staffel ' + selectedSeason + ' antippen, um Folgen zu laden');
                 Object.assign(emptyEp.style, { opacity:'0.7', fontSize:'11px', padding:'2px 0' });
                 listPanel.appendChild(emptyEp);
                 return;
