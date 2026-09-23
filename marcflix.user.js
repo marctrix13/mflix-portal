@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         marcflix
-// @namespace    http://marcflix
-// @version      2.4
-// @description  marcflix – Autoplay, Kino-Modus & Netflix-Countdown für serienstream.to, aniworld.to
+// @name         mflix
+// @namespace    http://mflix
+// @version      3.1
+// @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown & Shuffle für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
 // @match        *://serien.sx/*
@@ -24,7 +24,7 @@
     var MAIN = ['serienstream.to','serien.sx','s.to','aniworld.to','serienstream.io','serienstream.cloud','serienstream.cx'];
     var PREFIX = 'mf-v1';
 
-    function log(...a) { console.log('[marcflix]', ...a); }
+    function log(...a) { console.log('[mflix]', ...a); }
 
     function isMain() {
         const h = location.hostname;
@@ -58,16 +58,23 @@
     // ═══ MAIN ═════════════════════════════════════════════════
     function initMain() {
         if (!/\/staffel-\d+\/episode-\d+/.test(location.pathname)) return;
+        if (window.__mflixInit || document.getElementById('mf-toolbar')) {
+            log('Doppelstart erkannt (zweite Script-Instanz?) – übersprungen');
+            return;
+        }
+        window.__mflixInit = true;
         log('Main');
 
         var settings = loadSet();
         var timerMin = settings.timerMin || 22;
         var countdownSec = settings.countdownSec || 7;
         var kinoAuto = settings.kinoAuto || false;
+        var shuffleOn = settings.shuffle || false;
         var kinoActive = false;
         var savedStyles = new Map();
         var timerData = null;
         var ended = false;
+        var resumeChecked = false;
         var cdRunning = false;
         var cdInterval = null;
         var vLen = null;
@@ -79,24 +86,39 @@
         Object.assign(toolbar.style, {
             position:'fixed', top:'8px', right:'8px', zIndex:'100001',
             display:'flex', alignItems:'center', gap:'4px',
-            opacity:'0.35', transition:'opacity 0.3s ease',
+            opacity:'0.8', transition:'opacity 0.3s ease',
             fontFamily:'Arial,sans-serif'
         });
         toolbar.onmouseenter = function() { toolbar.style.opacity = '1'; };
-        toolbar.onmouseleave = function() { toolbar.style.opacity = '0.35'; };
+        toolbar.onmouseleave = function() { toolbar.style.opacity = '0.8'; };
         document.body.appendChild(toolbar);
+
+        // ═══ MFLIX-LOGO ════════════════════════════════════════
+        var logo = document.createElement('div');
+        logo.id = 'mf-logo';
+        logo.textContent = 'mflix';
+        Object.assign(logo.style, {
+            position:'fixed', top:'6px', left:'10px', zIndex:'100001',
+            fontFamily:'"Arial Black", Arial, sans-serif', fontWeight:'900',
+            fontSize:'22px', letterSpacing:'-0.5px', color:'#e50914',
+            cursor:'pointer', userSelect:'none', opacity:'0.4',
+            transition:'opacity 0.3s ease', textShadow:'0 1px 4px rgba(0,0,0,0.6)'
+        });
+        logo.onmouseenter = function() { logo.style.opacity = '1'; };
+        logo.onmouseleave = function() { logo.style.opacity = '0.4'; };
+        document.body.appendChild(logo);
 
         function makeToolBtn(text) {
             var b = document.createElement('button');
             b.textContent = text;
             Object.assign(b.style, {
-                background:'rgba(0,0,0,0.55)', color:'#fff', border:'none',
+                background:'rgba(0,0,0,0.8)', color:'#fff', border:'none',
                 borderRadius:'3px', padding:'3px 8px', cursor:'pointer',
                 fontSize:'11px', lineHeight:'1.4', whiteSpace:'nowrap',
                 transition:'background 0.15s ease'
             });
-            b.onmouseenter = function() { b.style.background = 'rgba(229,9,20,0.75)'; };
-            b.onmouseleave = function() { b.style.background = 'rgba(0,0,0,0.55)'; };
+            b.onmouseenter = function() { b.style.background = 'rgba(229,9,20,0.85)'; };
+            b.onmouseleave = function() { b.style.background = 'rgba(0,0,0,0.8)'; };
             toolbar.appendChild(b);
             return b;
         }
@@ -255,80 +277,196 @@
         };
         document.body.appendChild(timerDisp);
 
-        // ═══ NETFLIX-COUNTDOWN-LEISTE ═══════════════════════════
+        // ═══ NETFLIX-COUNTDOWN (Overlay unten rechts) ══════════
+        var coverUrl = (function() {
+            try {
+                var m = document.querySelector('meta[property="og:image"]');
+                return m ? (m.getAttribute('content') || '') : '';
+            } catch(_) { return ''; }
+        })();
+
         var cdBar = document.createElement('div');
-        cdBar.id = 'mf-cd-bar';
+        cdBar.id = 'mf-cd-panel';
         Object.assign(cdBar.style, {
-            position:'fixed', top:'0', left:'0', right:'0',
-            zIndex:'100010', background:'rgba(0,0,0,0.88)',
-            display:'none', alignItems:'center', justifyContent:'space-between',
+            position:'fixed', right:'24px', bottom:'24px', zIndex:'100010',
+            width:'340px', maxWidth:'82vw', background:'#141414',
+            display:'none', flexDirection:'column', overflow:'hidden',
             fontFamily:'Arial,sans-serif', color:'#fff',
-            padding:'12px 16px', gap:'16px'
+            borderRadius:'8px', boxShadow:'0 10px 40px rgba(0,0,0,0.75)',
+            border:'1px solid rgba(255,255,255,0.1)'
         });
 
-        var cdLeft = document.createElement('div');
-        Object.assign(cdLeft.style, { display:'flex', alignItems:'baseline', gap:'10px', flex:'1', minWidth:'0' });
+        var cdCover = document.createElement('img');
+        cdCover.id = 'mf-cd-cover';
+        Object.assign(cdCover.style, { width:'100%', height:'160px', objectFit:'cover', display:'none', background:'#000' });
+        cdCover.onerror = function() { cdCover.style.display = 'none'; };
+        cdBar.appendChild(cdCover);
+
+        var cdBody = document.createElement('div');
+        Object.assign(cdBody.style, { padding:'12px 14px 14px' });
+
+        var cdHead = document.createElement('div');
+        Object.assign(cdHead.style, { display:'flex', alignItems:'center', justifyContent:'space-between', gap:'8px', marginBottom:'6px' });
         var cdEpLabel = document.createElement('span');
-        Object.assign(cdEpLabel.style, { fontSize:'14px', opacity:'0.7', whiteSpace:'nowrap' });
-        cdEpLabel.textContent = 'Nächste Folge:';
-        var cdEpInfo = document.createElement('span');
-        cdEpInfo.id = 'mf-cd-epinfo';
-        Object.assign(cdEpInfo.style, { fontSize:'14px', fontWeight:'600', whiteSpace:'nowrap' });
-        var cdSep = document.createElement('span');
-        cdSep.textContent = '·';
-        Object.assign(cdSep.style, { opacity:'0.4', fontSize:'14px' });
+        Object.assign(cdEpLabel.style, { fontSize:'12px', opacity:'0.65', textTransform:'uppercase', letterSpacing:'0.5px' });
+        cdEpLabel.textContent = 'Nächste Folge';
         var cdCount = document.createElement('span');
         cdCount.id = 'mf-cd-count';
-        Object.assign(cdCount.style, { fontSize:'14px', fontWeight:'700', color:'#e50914', whiteSpace:'nowrap' });
-        cdLeft.appendChild(cdEpLabel);
-        cdLeft.appendChild(cdEpInfo);
-        cdLeft.appendChild(cdSep);
-        cdLeft.appendChild(cdCount);
-        cdBar.appendChild(cdLeft);
+        Object.assign(cdCount.style, { fontSize:'13px', fontWeight:'700', color:'#e50914', whiteSpace:'nowrap' });
+        cdHead.appendChild(cdEpLabel);
+        cdHead.appendChild(cdCount);
+        cdBody.appendChild(cdHead);
+
+        var cdEpInfo = document.createElement('div');
+        cdEpInfo.id = 'mf-cd-epinfo';
+        Object.assign(cdEpInfo.style, { fontSize:'14px', fontWeight:'600', lineHeight:'1.35', marginBottom:'10px' });
+        cdBody.appendChild(cdEpInfo);
+
+        var cdProgress = document.createElement('div');
+        Object.assign(cdProgress.style, { height:'3px', background:'rgba(255,255,255,0.18)', borderRadius:'2px', overflow:'hidden', marginBottom:'12px' });
+        var cdProgressFill = document.createElement('div');
+        Object.assign(cdProgressFill.style, { height:'100%', width:'100%', background:'#e50914', transition:'width 1s linear' });
+        cdProgress.appendChild(cdProgressFill);
+        cdBody.appendChild(cdProgress);
 
         var cdRight = document.createElement('div');
-        Object.assign(cdRight.style, { display:'flex', gap:'8px', flexShrink:'0' });
+        Object.assign(cdRight.style, { display:'flex', gap:'8px', alignItems:'center' });
 
         var cdPlayBtn = document.createElement('button');
-        cdPlayBtn.textContent = '▶ Jetzt';
+        cdPlayBtn.textContent = '▶ Jetzt abspielen';
         Object.assign(cdPlayBtn.style, {
-            padding:'7px 16px', fontSize:'13px', border:'none',
-            borderRadius:'4px', cursor:'pointer', fontWeight:'600',
-            background:'#e50914', color:'#fff',
-            transition:'background 0.15s ease'
+            flex:'1', padding:'9px 14px', fontSize:'13px', border:'none',
+            borderRadius:'4px', cursor:'pointer', fontWeight:'700',
+            background:'#fff', color:'#000', transition:'background 0.15s ease'
         });
-        cdPlayBtn.onmouseenter = function() { cdPlayBtn.style.background = '#f40612'; };
-        cdPlayBtn.onmouseleave = function() { cdPlayBtn.style.background = '#e50914'; };
+        cdPlayBtn.onmouseenter = function() { cdPlayBtn.style.background = '#e6e6e6'; };
+        cdPlayBtn.onmouseleave = function() { cdPlayBtn.style.background = '#fff'; };
 
         var cdCancelBtn = document.createElement('button');
         cdCancelBtn.textContent = '✕';
         Object.assign(cdCancelBtn.style, {
-            padding:'7px 12px', fontSize:'13px', border:'none',
+            padding:'9px 12px', fontSize:'13px', border:'none',
             borderRadius:'4px', cursor:'pointer', fontWeight:'600',
-            background:'transparent', color:'rgba(255,255,255,0.6)',
-            transition:'color 0.15s ease'
+            background:'rgba(255,255,255,0.1)', color:'rgba(255,255,255,0.75)',
+            transition:'background 0.15s ease'
         });
-        cdCancelBtn.onmouseenter = function() { cdCancelBtn.style.color = '#fff'; };
-        cdCancelBtn.onmouseleave = function() { cdCancelBtn.style.color = 'rgba(255,255,255,0.6)'; };
+        cdCancelBtn.onmouseenter = function() { cdCancelBtn.style.background = 'rgba(255,255,255,0.2)'; };
+        cdCancelBtn.onmouseleave = function() { cdCancelBtn.style.background = 'rgba(255,255,255,0.1)'; };
 
         cdRight.appendChild(cdPlayBtn);
         cdRight.appendChild(cdCancelBtn);
-        cdBar.appendChild(cdRight);
+        cdBody.appendChild(cdRight);
+        cdBar.appendChild(cdBody);
 
         cdPlayBtn.onclick = function() { cancelCountdown(true); };
         cdCancelBtn.onclick = function() { cancelCountdown(false); };
 
         document.body.appendChild(cdBar);
 
+        function showCdCover() {
+            if (!coverUrl) return;
+            if (cdCover.getAttribute('src') !== coverUrl) cdCover.src = coverUrl;
+            cdCover.style.display = 'block';
+        }
+        function setCdProgress(pct) {
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+            cdProgressFill.style.width = pct + '%';
+        }
+
+        // ═══ SENDEN AN DEN PLAYER ══════════════════════════════
+        function sendToPlayer(msg) {
+            var p = findPlayer();
+            if (p) { try { p.contentWindow.postMessage(PREFIX + '$' + msg, '*'); } catch(_) {} }
+        }
+
+        // ═══ WEITERSCHAUEN ═════════════════════════════════════
+        function fmtTime(sec) {
+            sec = Math.max(0, Math.round(sec || 0));
+            var m = Math.floor(sec / 60), s = sec % 60;
+            return m + ':' + (s < 10 ? '0' : '') + s;
+        }
+        function getPosMap() {
+            var slug = getSlug();
+            if (!slug) return {};
+            try {
+                var m = JSON.parse(localStorage.getItem('mf-pos-' + slug));
+                if (m && typeof m === 'object') return m;
+            } catch(_) {}
+            return {};
+        }
+        function savePos(s, e, t, d) {
+            var slug = getSlug();
+            if (!slug || !t || t < 10) return;
+            if (d && t > d - 20) return;
+            try {
+                var m = getPosMap();
+                m[s + '-' + e] = { t: Math.round(t), d: Math.round(d || 0) };
+                localStorage.setItem('mf-pos-' + slug, JSON.stringify(m));
+            } catch(_) {}
+        }
+        function clearPos(s, e) {
+            var slug = getSlug();
+            if (!slug) return;
+            try {
+                var m = getPosMap();
+                delete m[s + '-' + e];
+                localStorage.setItem('mf-pos-' + slug, JSON.stringify(m));
+            } catch(_) {}
+        }
+
+        var resumeBox = document.createElement('div');
+        Object.assign(resumeBox.style, {
+            position:'fixed', bottom:'16px', left:'50%', transform:'translateX(-50%)',
+            zIndex:'100011', background:'rgba(20,20,20,0.95)', color:'#fff',
+            fontFamily:'Arial,sans-serif', fontSize:'12px',
+            padding:'8px 14px', borderRadius:'20px',
+            display:'none', alignItems:'center', gap:'10px',
+            boxShadow:'0 4px 16px rgba(0,0,0,0.5)', border:'1px solid rgba(255,255,255,0.12)'
+        });
+        var resumeMsg = document.createElement('span');
+        var resumeStartBtn = document.createElement('button');
+        resumeStartBtn.textContent = 'Von Anfang';
+        Object.assign(resumeStartBtn.style, {
+            border:'none', background:'rgba(255,255,255,0.12)', color:'#fff',
+            fontSize:'11px', padding:'3px 10px', borderRadius:'12px', cursor:'pointer'
+        });
+        resumeStartBtn.onmouseenter = function() { resumeStartBtn.style.background = 'rgba(229,9,20,0.8)'; };
+        resumeStartBtn.onmouseleave = function() { resumeStartBtn.style.background = 'rgba(255,255,255,0.12)'; };
+        resumeBox.appendChild(resumeMsg);
+        resumeBox.appendChild(resumeStartBtn);
+        document.body.appendChild(resumeBox);
+        var resumeHideT = null;
+
+        function hideResume() {
+            resumeBox.style.display = 'none';
+            if (resumeHideT) { clearTimeout(resumeHideT); resumeHideT = null; }
+        }
+        function showResume(t) {
+            resumeMsg.textContent = '⏩ Weiter bei ' + fmtTime(t) + '?';
+            resumeBox.style.display = 'flex';
+            if (resumeHideT) clearTimeout(resumeHideT);
+            resumeHideT = setTimeout(hideResume, 9000);
+        }
+        resumeStartBtn.onclick = function() {
+            var cur = getCurrent();
+            if (cur) clearPos(cur.s, cur.e);
+            sendToPlayer('seek$0');
+            hideResume();
+        };
+
         // ═══ COUNTDOWN LOGIC ═══════════════════════════════════
         function startEndedCountdown(nextUrl) {
             if (cdRunning) return;
             cdRunning = true;
             cdBar._nextUrl = nextUrl;
+            cdEpLabel.textContent = shuffleOn ? 'Zufallsfolge' : 'Nächste Folge';
             cdEpInfo.textContent = getNextEpInfo(nextUrl);
+            showCdCover();
             cdBar.style.display = 'flex';
             var remain = countdownSec;
-            cdCount.textContent = 'startet in ' + remain + 's';
+            cdCount.textContent = remain + 's';
+            setCdProgress(100);
 
             cdInterval = setInterval(function() {
                 remain--;
@@ -338,7 +476,8 @@
                     cancelCountdown(true);
                     return;
                 }
-                cdCount.textContent = 'startet in ' + remain + 's';
+                cdCount.textContent = remain + 's';
+                setCdProgress(Math.round(remain / countdownSec * 100));
             }, 1000);
         }
 
@@ -359,7 +498,18 @@
         function getNextEpInfo(url) {
             try {
                 var m = url.match(/\/staffel-(\d+)\/episode-(\d+)/i);
-                if (m) return 'Staffel ' + m[1] + ', Episode ' + m[2];
+                if (m) {
+                    var s = +m[1], e = +m[2];
+                    var label = 'Staffel ' + s + ', Episode ' + e;
+                    try {
+                        if (listData && listData[s]) {
+                            for (var i = 0; i < listData[s].length; i++) {
+                                if (listData[s][i].e === e && listData[s][i].name) return label + ': ' + listData[s][i].name;
+                            }
+                        }
+                    } catch(_) {}
+                    return label;
+                }
             } catch(_) {}
             return 'Nächste Episode';
         }
@@ -535,9 +685,18 @@
         // ═══ EPISODEN-LISTE (Dropdown) ═════════════════════════
         var listBtn = makeToolBtn('📺 Folgen');
         toolbar.insertBefore(listBtn, kinoBtn);
+        logo.onclick = function() { listBtn.click(); };
 
-        var randBtn = makeToolBtn('🎲 Zufall');
+        var randBtn = makeToolBtn('🔀 Shuffle');
         toolbar.insertBefore(randBtn, kinoBtn);
+
+        function updateShuffleBtn() {
+            randBtn.style.background = shuffleOn ? 'rgba(229,9,20,0.85)' : 'rgba(0,0,0,0.8)';
+            randBtn.title = shuffleOn ? 'Shuffle an – nächste Folge kommt zufällig (Klick = aus)' : 'Shuffle aus – Klick = Zufallsfolgen an';
+        }
+        randBtn.onmouseenter = function() { randBtn.style.background = 'rgba(229,9,20,0.85)'; };
+        randBtn.onmouseleave = function() { updateShuffleBtn(); };
+        updateShuffleBtn();
 
         var listPanel = document.createElement('div');
         listPanel.id = 'mf-episode-list';
@@ -552,10 +711,10 @@
 
         var listData = null; // { season: [ {s,e,url,name} ] }
         var selectedSeason = null;
-        var randomPending = false;
         var listLoading = false;
         var fetchedSeasons = {};
         var fillSeason = null;
+        var seasonLoading = {};
 
         function getWatched() {
             var slug = getSlug();
@@ -762,6 +921,9 @@
             }
 
             function publishList() {
+                Object.keys(seasonNums).forEach(function(n) {
+                    if (!seasons[n]) seasons[n] = [];
+                });
                 listData = seasons;
                 var cur = getCurrent();
                 if (selectedSeason === null || !listData[selectedSeason]) {
@@ -777,12 +939,12 @@
                 log('Folgen geladen: ' + total + ', mit Titel: ' + named + (sample ? ' (' + sample + ')' : ''));
                 if (named < total && sampleHTML) log('Beispiel-Episodenlink:', sampleHTML);
                 renderList();
-                if (randomPending) { randomPending = false; pickRandom(); }
             }
 
             fillSeason = function(n) {
-                if (!n || !seasonNeedsTitles(n)) return;
-                fetchSeason(n).then(function() { publishList(); });
+                if (!n || !seasonNeedsTitles(n) || seasonLoading[n]) return;
+                seasonLoading[n] = true;
+                fetchSeason(n).then(function() { seasonLoading[n] = false; publishList(); });
             };
 
             try { parseEpisodes(document); } catch(_) {}
@@ -803,21 +965,7 @@
                 if (!listData) listPanel.textContent = 'Fehler beim Laden';
                 else publishList();
                 listLoading = false;
-                randomPending = false;
             });
-        }
-
-        function pickRandom() {
-            if (!listData) return;
-            var keys = Object.keys(listData).map(Number).filter(function(s) {
-                return listData[s] && listData[s].length > 0;
-            });
-            if (keys.length === 0) { log('Zufall: keine Folgen gefunden'); return; }
-            var s = keys[Math.floor(Math.random() * keys.length)];
-            var eps = listData[s];
-            var ep = eps[Math.floor(Math.random() * eps.length)];
-            log('Zufall: Staffel ' + s + ', Episode ' + ep.e);
-            switchEpisode(ep.url, true);
         }
 
         function renderList() {
@@ -863,27 +1011,58 @@
             });
             listPanel.appendChild(selWrap);
 
+            if (!listData[selectedSeason] || !listData[selectedSeason].length) {
+                var emptyEp = document.createElement('div');
+                emptyEp.textContent = seasonLoading[selectedSeason] ? 'Staffel ' + selectedSeason + ' wird geladen…' : 'Staffel ' + selectedSeason + ' antippen, um Folgen zu laden';
+                Object.assign(emptyEp.style, { opacity:'0.7', fontSize:'11px', padding:'2px 0' });
+                listPanel.appendChild(emptyEp);
+                return;
+            }
+
             var eps = listData[selectedSeason].slice().sort(function(a, b) { return a.e - b.e; });
+            var posMap = getPosMap();
             eps.forEach(function(ep) {
                 var watched = isWatched(ep.s, ep.e);
                 var isCur = cur && cur.s === ep.s && cur.e === ep.e;
+                var pRec = posMap[ep.s + '-' + ep.e];
+                if (pRec && pRec.t < 20) pRec = null;
                 var row = document.createElement('button');
-                row.textContent = (isCur ? '▶ ' : '') + 'E' + ep.e;
-                if (ep.name) {
-                    var nameSpan = document.createElement('span');
-                    nameSpan.textContent = '  ' + ep.name;
-                    Object.assign(nameSpan.style, { opacity:'0.7', fontSize:'10px', fontStyle:'italic' });
-                    row.appendChild(nameSpan);
-                }
-                if (watched) row.appendChild(document.createTextNode(' ✓'));
                 Object.assign(row.style, {
-                    display:'block', width:'100%', textAlign:'left',
+                    display:'flex', width:'100%', textAlign:'left', alignItems:'center', gap:'8px',
                     padding:'4px 6px', marginBottom:'2px', fontSize:'11px',
                     border:'none', borderRadius:'3px', cursor:'pointer',
                     background: isCur ? 'rgba(229,9,20,0.4)' : 'rgba(255,255,255,0.06)',
                     color: watched ? '#7fd0c0' : '#fff',
                     transition:'background 0.15s ease'
                 });
+                if (coverUrl) {
+                    var th = document.createElement('img');
+                    th.src = coverUrl;
+                    th.loading = 'lazy';
+                    th.onerror = function() { if (th.parentNode) th.parentNode.removeChild(th); };
+                    Object.assign(th.style, { width:'46px', height:'26px', objectFit:'cover', borderRadius:'3px', flexShrink:'0', opacity:'0.85' });
+                    row.appendChild(th);
+                }
+                var meta = document.createElement('div');
+                Object.assign(meta.style, { flex:'1', minWidth:'0' });
+                var line1 = document.createElement('div');
+                Object.assign(line1.style, { whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' });
+                line1.textContent = (isCur ? '▶ ' : '') + 'E' + ep.e + (ep.name ? '  ' + ep.name : '');
+                meta.appendChild(line1);
+                if (pRec) {
+                    var tb = document.createElement('div');
+                    Object.assign(tb.style, { height:'2px', background:'rgba(255,255,255,0.2)', borderRadius:'1px', marginTop:'3px', overflow:'hidden' });
+                    var tf = document.createElement('div');
+                    var tpct = pRec.d ? Math.min(100, Math.round(pRec.t / pRec.d * 100)) : 0;
+                    Object.assign(tf.style, { height:'100%', width: tpct + '%', background:'#e50914' });
+                    tb.appendChild(tf);
+                    meta.appendChild(tb);
+                }
+                row.appendChild(meta);
+                var tail = document.createElement('span');
+                Object.assign(tail.style, { flexShrink:'0', opacity:'0.75', fontSize:'10px' });
+                tail.textContent = (pRec ? fmtTime(pRec.t) : '') + (watched ? ' ✓' : '');
+                row.appendChild(tail);
                 row.onmouseenter = function() { row.style.background = 'rgba(229,9,20,0.75)'; row.style.color = '#fff'; };
                 row.onmouseleave = function() { row.style.background = isCur ? 'rgba(229,9,20,0.4)' : 'rgba(255,255,255,0.06)'; row.style.color = watched ? '#7fd0c0' : '#fff'; };
                 row.onclick = function() {
@@ -919,12 +1098,11 @@
             settingsPanel.style.display = 'none';
             sleepPop.style.display = 'none';
             listPanel.style.display = 'none';
-            if (listData) {
-                pickRandom();
-            } else {
-                randomPending = true;
-                loadEpisodeList();
-            }
+            shuffleOn = !shuffleOn;
+            var s = loadSet(); s.shuffle = shuffleOn; saveSet(s);
+            log('Shuffle ' + (shuffleOn ? 'an' : 'aus'));
+            updateShuffleBtn();
+            if (shuffleOn && !listData) loadEpisodeList();
         };
 
         // ═══ KINO ══════════════════════════════════════════════
@@ -966,11 +1144,32 @@
         };
 
         document.addEventListener('keydown', function(e) {
-            if (e.key === 'f' && !e.ctrlKey && !e.metaKey) {
-                var t = e.target.tagName;
-                if (t === 'INPUT' || t === 'TEXTAREA') return;
+            var tag = (e.target && e.target.tagName) || '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+            if (e.target && e.target.isContentEditable) return;
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.key === 'f' || e.key === 'F') {
                 e.preventDefault();
                 kinoBtn.click();
+                return;
+            }
+            if (e.key === ' ' || e.code === 'Space') {
+                e.preventDefault();
+                sendToPlayer('toggle');
+                return;
+            }
+            if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                sendToPlayer('seekrel$-10');
+                return;
+            }
+            if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                sendToPlayer('seekrel$10');
+                return;
+            }
+            if (e.key === 'm' || e.key === 'M') {
+                sendToPlayer('mute');
             }
         });
 
@@ -1028,11 +1227,21 @@
             if (typeof e.data !== 'string') return;
             var a = e.data.split('$');
             if (a[0] !== PREFIX) return;
-            if (a[1] === 'url') { log('Iframe geladen'); ended = false; vLen = null; vPos = 0; pushCuts(); }
+            if (a[1] === 'url') { log('Iframe geladen'); ended = false; vLen = null; vPos = 0; resumeChecked = false; hideResume(); pushCuts(); }
             if (a[1] === 'dur' && a[2]) {
                 vLen = parseFloat(a[2]) || 0;
                 if (vLen > 0) {
                     log('Videolänge: ' + vLen + 's');
+                    var curR = getCurrent();
+                    if (!resumeChecked && curR) {
+                        resumeChecked = true;
+                        var pr = getPosMap()[curR.s + '-' + curR.e];
+                        if (pr && pr.t > 30 && pr.t < vLen - 30) {
+                            log('Weiterschauen: ' + pr.t + 's');
+                            sendToPlayer('seek$' + pr.t);
+                            showResume(pr.t);
+                        }
+                    }
                     var c = getCuts();
                     var rem = Math.round(vLen - vPos - c.outro);
                     if (rem < 5) rem = 5;
@@ -1041,18 +1250,24 @@
                     else recalcTimer();
                 }
             }
-            if (a[1] === 'pos' && a[2]) { vPos = parseFloat(a[2]) || 0; recalcTimer(); }
+            if (a[1] === 'pos' && a[2]) {
+                vPos = parseFloat(a[2]) || 0;
+                recalcTimer();
+                var curP = getCurrent();
+                if (curP) savePos(curP.s, curP.e, vPos, vLen || 0);
+            }
             if (a[1] === 'ended' && !ended && !cdRunning) {
                 ended = true;
                 stopTimer();
                 var cur = getCurrent();
-                if (cur) markWatched(cur.s, cur.e);
+                if (cur) { markWatched(cur.s, cur.e); clearPos(cur.s, cur.e); }
                 var n = getNext();
                 if (n) startEndedCountdown(n);
             }
             if (a[1] === 'play' && !ended && !cdRunning) { if (timerData && timerData.paused) timerData._resume(); else if (!timerData) startTimer(); }
             if (a[1] === 'pause' && timerData && !timerData.paused) timerData._pause();
             if (a[1] === 'resume' && timerData && timerData.paused) timerData._resume();
+            if (a[1] === 'kinotoggle') { try { kinoBtn.click(); } catch(_) {} }
         });
 
         // ═══ TIMER ════════════════════════════════════════════
@@ -1080,12 +1295,18 @@
                         if (n) {
                             barShown = true;
                             cdBar._nextUrl = n;
+                            cdEpLabel.textContent = shuffleOn ? 'Zufallsfolge' : 'Nächste Folge';
                             cdEpInfo.textContent = getNextEpInfo(n);
+                            showCdCover();
+                            setCdProgress(100);
                             cdBar.style.display = 'flex';
                             cdRunning = true;
                         }
                     }
-                    if (barShown) cdCount.textContent = 'startet in ' + timerData.remain + 's';
+                    if (barShown) {
+                        cdCount.textContent = timerData.remain + 's';
+                        setCdProgress(Math.round(timerData.remain / countdownSec * 100));
+                    }
                 }
 
                 if (timerData.remain <= 0) {
@@ -1160,9 +1381,31 @@
             return m ? { s: +m[1], e: +m[2] } : null;
         }
 
+        function randomEpUrl(cur) {
+            try {
+                if (!listData) return null;
+                var all = [];
+                Object.keys(listData).forEach(function(s) {
+                    (listData[s] || []).forEach(function(ep) {
+                        if (!ep.url) return;
+                        if (cur && ep.s === cur.s && ep.e === cur.e) return;
+                        all.push(ep);
+                    });
+                });
+                if (!all.length) return null;
+                var fresh = all.filter(function(ep) { return !isWatched(ep.s, ep.e); });
+                var pool = fresh.length ? fresh : all;
+                return pool[Math.floor(Math.random() * pool.length)].url;
+            } catch(_) { return null; }
+        }
+
         function getNext() {
             var cur = getCurrent();
             if (!cur) return null;
+            if (shuffleOn) {
+                var r = randomEpUrl(cur);
+                if (r) { log('Shuffle →', r); return r; }
+            }
             var base = getSeriesBase();
             if (!base) return null;
             return location.origin + base + '/staffel-' + cur.s + '/episode-' + (cur.e + 1);
@@ -1254,6 +1497,17 @@
                 'if(a[1]==="navigate"&&a[2]){window.location.href=a[2];return;}',
                 'if(a[1]==="cuts"){cuts.i=parseFloat(a[2])||0;cuts.o=parseFloat(a[3])||0;}',
                 'if(a[1]==="sleep"){try{jwplayer().pause(true);}catch(_){}var sv=getV();if(sv){try{sv.pause();}catch(_){}}}',
+                'if(a[1]==="seek"&&a[2]!==undefined){var sk=getV();if(sk){try{sk.currentTime=Math.max(0,parseFloat(a[2])||0);}catch(_){}}}',
+                'if(a[1]==="seekrel"&&a[2]!==undefined){var sr=getV();if(sr){try{sr.currentTime=Math.max(0,sr.currentTime+(parseFloat(a[2])||0));}catch(_){}}}',
+                'if(a[1]==="toggle"){var tg=getV();if(tg){try{if(tg.paused){tg.play();}else{tg.pause();}}catch(_){}}}',
+                'if(a[1]==="mute"){var mu=getV();if(mu){try{mu.muted=!mu.muted;}catch(_){}}}',
+            '});',
+            'window.addEventListener("keydown",function(e){var tg=e.target&&e.target.tagName;if(tg==="INPUT"||tg==="TEXTAREA"||tg==="SELECT")return;if(e.ctrlKey||e.metaKey||e.altKey)return;',
+                'if(e.key===" "||e.code==="Space"){e.preventDefault();var v1=getV();if(v1){try{if(v1.paused){v1.play();}else{v1.pause();}}catch(_){}}return;}',
+                'if(e.key==="ArrowLeft"){e.preventDefault();var v2=getV();if(v2){try{v2.currentTime=Math.max(0,v2.currentTime-10);}catch(_){}}return;}',
+                'if(e.key==="ArrowRight"){e.preventDefault();var v3=getV();if(v3){try{v3.currentTime=Math.max(0,v3.currentTime+10);}catch(_){}}return;}',
+                'if(e.key==="m"||e.key==="M"){var v4=getV();if(v4){try{v4.muted=!v4.muted;}catch(_){}}return;}',
+                'if(e.key==="f"||e.key==="F"){e.preventDefault();send("kinotoggle");return;}',
             '});',
             'var lastDur=0;',
             'function getV(){try{return document.querySelector("video");}catch(_){return null;}}',
