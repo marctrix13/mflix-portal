@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         mflix
 // @namespace    http://mflix
-// @version      3.4
+// @version      3.5
 // @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown, Favoriten & Warteschlange für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
@@ -19,6 +19,8 @@
 // ==/UserScript==
 
 // ── Changelog ─────────────────────────────────────────────────────────────
+// 3.5  Community-Intro über TheIntroDB v4 mit IMDb-Erkennung, 30-Tage-Cache,
+//      Skip-Button und Taste I. Player-Nachrichten und Zahlenprüfung abgesichert.
 // 3.4  Shuffle entfernt. Favoriten pro Serie (☆/★ in der Folgenliste) und
 //      Warteschlange pro Serie: Folgen per ＋ einreihen, die Autoplay-,
 //      Skip- und Ended-Navigation spielt zuerst die Warteschlange ab.
@@ -86,6 +88,7 @@
         var timerMin = settings.timerMin || 22;
         var countdownSec = settings.countdownSec || 7;
         var kinoAuto = settings.kinoAuto || false;
+        var introDbEnabled = settings.introDb !== false;
         var kinoActive = false;
         var savedStyles = new Map();
         var timerData = null;
@@ -403,6 +406,161 @@
             if (p) { try { p.contentWindow.postMessage(PREFIX + '$' + msg, '*'); } catch(_) {} }
         }
 
+        // ═══ COMMUNITY-INTRO (THEINTRODB) ══════════════════════
+        var introState = null;
+        var introGeneration = 0;
+        var imdbPromises = {};
+        var introRequests = {};
+        var introBtn = document.createElement('button');
+        introBtn.id = 'mf-intro-skip';
+        introBtn.textContent = '⏭ Intro überspringen';
+        Object.assign(introBtn.style, {
+            position:'fixed', display:'none', zIndex:'100000',
+            background:'rgba(20,20,20,0.9)', color:'#fff', border:'1px solid #aaa',
+            borderRadius:'4px', padding:'10px 16px', cursor:'pointer',
+            fontFamily:'Arial,sans-serif', fontSize:'14px'
+        });
+        // Feste Position ohne Eingriff in das Layout der Player-Umgebung.
+        document.body.appendChild(introBtn);
+
+        function parseIntro(data) {
+            if (!data || !Array.isArray(data.intro)) return [];
+            return data.intro.reduce(function(result, part) {
+                if (!part || typeof part.end_ms !== 'number' || !isFinite(part.end_ms)) return result;
+                var start = part.start_ms == null ? 0 : part.start_ms;
+                if (typeof start !== 'number' || !isFinite(start) || start < 0 || part.end_ms <= start) return result;
+                result.push({ start: start / 1000, end: part.end_ms / 1000 });
+                return result;
+            }, []);
+        }
+        function currentIntro() {
+            if (!introDbEnabled || !introState || introState.skipped || navigationPending || ended || pendingResume !== null) return null;
+            for (var i = 0; i < introState.parts.length; i++) {
+                var part = introState.parts[i];
+                if (vPos >= part.start && vPos < part.end - 1 && (!vLen || part.end <= vLen)) return part;
+            }
+            return null;
+        }
+        function updateIntroButton() {
+            introBtn.style.display = 'none';
+            if (!currentIntro()) return;
+            try {
+                var player = findPlayer();
+                if (!player) return;
+                var rect = player.getBoundingClientRect();
+                var left = Math.max(0, rect.left), right = Math.min(window.innerWidth, rect.right);
+                var top = Math.max(0, rect.top), bottom = Math.min(window.innerHeight, rect.bottom);
+                if (right - left < 240 || bottom - top < 80) return;
+                introBtn.style.left = (left + 16) + 'px';
+                introBtn.style.top = (bottom - 64) + 'px';
+                introBtn.style.display = 'block';
+            } catch(_) {}
+        }
+        function skipIntro() {
+            var part = currentIntro();
+            if (!part || introBtn.style.display === 'none') return;
+            introState.skipped = true;
+            introBtn.style.display = 'none';
+            sendToPlayer('seek$' + (part.end + 0.3));
+            log('Community-Intro übersprungen bis ' + (part.end + 0.3) + 's');
+        }
+        introBtn.onclick = skipIntro;
+        window.addEventListener('resize', updateIntroButton);
+        window.addEventListener('scroll', updateIntroButton, { passive: true });
+
+        function readImdb(doc) {
+            try {
+                var nodes = doc.querySelectorAll('[data-imdb], .imdb-link, a[href*="imdb.com/title/tt"]');
+                for (var i = 0; i < nodes.length; i++) {
+                    var match = ((nodes[i].getAttribute('data-imdb') || '') + ' ' +
+                        (nodes[i].getAttribute('href') || '') + ' ' + nodes[i].textContent).match(/tt\d+/i);
+                    if (match) return match[0].toLowerCase();
+                }
+            } catch(_) {}
+            return null;
+        }
+        function seriesImdb(slug) {
+            if (imdbPromises[slug]) return imdbPromises[slug];
+            var id = readImdb(document);
+            imdbPromises[slug] = id ? Promise.resolve(id) : Promise.resolve().then(function() {
+                return fetchDocument(location.origin + getSeriesBase());
+            }).then(function(result) {
+                var doc = new DOMParser().parseFromString(result.html, 'text/html');
+                var match = result.html.match(/tt\d+/i);
+                return readImdb(doc) || (match ? match[0].toLowerCase() : null);
+            }).catch(function(err) { log('IMDb-Erkennung fehlgeschlagen:', err.message); return null; });
+            return imdbPromises[slug];
+        }
+        function readIntroCache(slug, key) {
+            try {
+                var cache = JSON.parse(localStorage.getItem('mf-introdb-' + slug));
+                var entry = cache && cache[key];
+                if (entry && typeof entry.at === 'number' && entry.at <= Date.now() &&
+                    Date.now() - entry.at < 30 * 86400000 && Array.isArray(entry.intro)) return entry;
+            } catch(_) {}
+            return null;
+        }
+        function saveIntroCache(slug, key, data) {
+            try {
+                var cache = JSON.parse(localStorage.getItem('mf-introdb-' + slug));
+                if (!cache || typeof cache !== 'object' || Array.isArray(cache)) cache = {};
+                cache[key] = { at: Date.now(), intro: data.intro };
+                localStorage.setItem('mf-introdb-' + slug, JSON.stringify(cache));
+            } catch(_) {}
+        }
+        function fetchIntro(url) {
+            // Auch synchrone Fetch-Fehler gelangen in den Promise-Fehlerpfad.
+            return Promise.resolve().then(function() {
+                var controller = new AbortController();
+                var timeout = setTimeout(function() { controller.abort(); }, 10000);
+                return Promise.resolve().then(function() {
+                    return fetch(url, { signal: controller.signal, credentials:'omit' });
+                }).then(function(r) {
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    return r.json();
+                }).then(function(data) { clearTimeout(timeout); return data; }, function(err) {
+                    clearTimeout(timeout); throw err;
+                });
+            });
+        }
+        function resetIntro() {
+            introGeneration++;
+            introBtn.style.display = 'none';
+            var cur = getCurrent(), slug = getSlug();
+            introState = cur && slug ? { slug:slug, key:cur.s + '-' + cur.e, s:cur.s, e:cur.e,
+                parts:[], skipped:false, started:false } : null;
+            loadIntro();
+        }
+        function loadIntro() {
+            var state = introState, generation = introGeneration;
+            if (!introDbEnabled || !state || state.started) return;
+            var cached = readIntroCache(state.slug, state.key);
+            if (cached) { state.started = true; state.parts = parseIntro(cached); updateIntroButton(); return; }
+            // Erst mit bekannter Dauer abfragen; pos-Ereignisse lösen keine Requests aus.
+            if (!vLen) return;
+            state.started = true;
+            var requestKey = state.slug + '/' + state.key;
+            if (!introRequests[requestKey]) {
+                var durationMs = Math.round(vLen * 1000);
+                introRequests[requestKey] = seriesImdb(state.slug).then(function(id) {
+                    if (!id) return null;
+                    var url = 'https://api.theintrodb.org/v4/media?imdb_id=' + encodeURIComponent(id) +
+                        '&season=' + state.s + '&episode=' + state.e;
+                    return fetchIntro(url + '&duration_ms=' + durationMs).catch(function() {
+                        return fetchIntro(url);
+                    });
+                }).then(function(data) {
+                    if (data && Array.isArray(data.intro)) saveIntroCache(state.slug, state.key, data);
+                    return data;
+                }).catch(function(err) { log('TheIntroDB nicht verfügbar:', err.message); return null; });
+            }
+            introRequests[requestKey].then(function(data) {
+                if (generation !== introGeneration || state !== introState) return;
+                state.parts = parseIntro(data);
+                updateIntroButton();
+            });
+        }
+
         // ═══ WEITERSCHAUEN ═════════════════════════════════════
         function fmtTime(sec) {
             sec = Math.max(0, Math.round(sec || 0));
@@ -474,6 +632,7 @@
             sendToPlayer('sleep');
             resumeMsg.textContent = 'Weiter bei ' + fmtTime(t) + '?';
             resumeBox.style.display = 'flex';
+            updateIntroButton();
         }
         resumeContinueBtn.onclick = function() {
             if (pendingResume === null) return;
@@ -664,6 +823,21 @@
             toggle.onchange = function() {
                 kinoAuto = toggle.checked;
                 var s = loadSet(); s.kinoAuto = kinoAuto; saveSet(s);
+            };
+
+            var introRow = document.createElement('label');
+            Object.assign(introRow.style, { marginTop:'8px', display:'flex', alignItems:'center', gap:'6px' });
+            var introToggle = document.createElement('input');
+            introToggle.type = 'checkbox';
+            introToggle.checked = introDbEnabled;
+            introRow.appendChild(introToggle);
+            introRow.appendChild(document.createTextNode('Community-Intro (TheIntroDB)'));
+            settingsPanel.appendChild(introRow);
+            introToggle.onchange = function() {
+                introDbEnabled = introToggle.checked;
+                var s = loadSet(); s.introDb = introDbEnabled; saveSet(s);
+                loadIntro();
+                updateIntroButton();
             };
 
             var cutTitle = document.createElement('div');
@@ -1480,6 +1654,9 @@
             if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
             if (e.target && e.target.isContentEditable) return;
             if (e.ctrlKey || e.metaKey || e.altKey) return;
+            if ((e.key === 'i' || e.key === 'I') && introBtn.style.display !== 'none') {
+                e.preventDefault(); skipIntro(); return;
+            }
             if (e.key === 'f' || e.key === 'F') {
                 e.preventDefault();
                 kinoBtn.click();
@@ -1506,23 +1683,26 @@
         });
 
         function findPlayerIn(doc) {
-            return doc.querySelector('iframe#player-iframe, .inSiteWebStream iframe') ||
+            try { return doc.querySelector('iframe#player-iframe, .inSiteWebStream iframe') ||
                 doc.querySelector('iframe[src*="voe"], iframe[src*="/r?"]') ||
                 doc.querySelector('iframe[src*="player"], iframe[src*="embed"]');
+            } catch(_) { return null; }
         }
 
         function findPlayer() {
-            var pick = findPlayerIn(document);
-            if (pick) return pick;
-            var iframes = document.querySelectorAll('iframe');
-            var best = null, bestW = 0;
-            for (var i = 0; i < iframes.length; i++) {
-                var s = (iframes[i].src || '').toLowerCase();
-                if (s.indexOf('facebook') !== -1 || s.indexOf('twitter') !== -1) continue;
-                var w = iframes[i].offsetWidth;
-                if (w > bestW) { bestW = w; best = iframes[i]; }
-            }
-            return (best && bestW > 200) ? best : null;
+            try {
+                var pick = findPlayerIn(document);
+                if (pick) return pick;
+                var iframes = document.querySelectorAll('iframe');
+                var best = null, bestW = 0;
+                for (var i = 0; i < iframes.length; i++) {
+                    var s = (iframes[i].src || '').toLowerCase();
+                    if (s.indexOf('facebook') !== -1 || s.indexOf('twitter') !== -1) continue;
+                    var w = iframes[i].offsetWidth;
+                    if (w > bestW) { bestW = w; best = iframes[i]; }
+                }
+                return (best && bestW > 200) ? best : null;
+            } catch(_) { return null; }
         }
 
         function applyKino() {
@@ -1538,9 +1718,10 @@
             p.style.left = '0';
             p.style.width = '100vw';
             p.style.height = '100vh';
-            p.style.zIndex = '100000';
+            p.style.zIndex = '99999';
             p.style.border = 'none';
             hidePageChrome();
+            updateIntroButton();
             log('Kino an');
         }
 
@@ -1553,6 +1734,7 @@
             }
             savedStyles.clear();
             showPageChrome();
+            updateIntroButton();
             log('Kino aus');
         }
 
@@ -1578,6 +1760,7 @@
             autoplayCancelled = false;
             hideResume();
             skipBtn.textContent = '⏭ Skip';
+            resetIntro();
         }
 
         function nearEnd(t, d) {
@@ -1601,8 +1784,9 @@
             if (a[1] === 'url') { resetPlayback(); pushCuts(); sendToPlayer('state'); }
             if (a[1] === 'dur') {
                 var duration = Number(a[2]);
-                if (!isFinite(duration) || duration <= 0) return;
+                if (!a[2] || !a[2].trim() || !isFinite(duration) || duration <= 0) return;
                 vLen = duration;
+                loadIntro();
                 var cur = getCurrent();
                 if (!resumeChecked && cur) {
                     resumeChecked = true;
@@ -1620,14 +1804,16 @@
             }
             if (a[1] === 'pos') {
                 var position = Number(a[2]);
-                if (!isFinite(position) || position < 0) return;
+                if (!a[2] || !a[2].trim() || !isFinite(position) || position < 0) return;
                 vPos = position;
+                updateIntroButton();
                 recalcTimer();
                 var curP = getCurrent();
                 if (curP) savePos(curP.s, curP.e, vPos, vLen || 0);
             }
             if (a[1] === 'ended' && !ended && pendingResume === null) {
                 ended = true;
+                updateIntroButton();
                 playbackPaused = false;
                 stopTimer();
                 completeCurrent();
@@ -1650,6 +1836,7 @@
                     else if (!cdRunning) startTimer(vLen ? vLen - vPos - getCuts().outro : null);
                 }
             }
+            if (a[1] === 'introskip') { skipIntro(); }
             if (a[1] === 'kinotoggle') { try { kinoBtn.click(); } catch(_) {} }
         });
 
@@ -1832,6 +2019,8 @@
             cdBar._nextUrl = null;
             cdBar.style.display = 'none';
             hideResume();
+            introGeneration++;
+            introBtn.style.display = 'none';
             sendToPlayer('sleep');
             loadPlayer(url);
         }
@@ -1879,6 +2068,7 @@
         // Der Katalog wird immer vollständig geladen, damit Favoriten und
         // Warteschlange auch nach einem Reload alle Staffeln kennen.
         loadEpisodeList();
+        resetIntro();
         pushCuts();
         sendToPlayer('state');
 
@@ -1893,7 +2083,7 @@
             'var P="' + PREFIX + '";',
             'var cuts={i:0,o:0};var active=false;',
             'function activate(){if(active)return;active=true;hookV();setupJW();setInterval(function(){hookV();sendDur();sendPos();setupJW();},1000);}',
-            'function send(m){window.top.postMessage(P+"$"+m,"*");}',
+            'function send(m){try{window.top.postMessage(P+"$"+m,"*");}catch(_){}}',
             'send("url");',
             'window.addEventListener("message",function(e){',
                 'if(e.source!==window.top||typeof e.data!=="string")return;',
@@ -1913,11 +2103,12 @@
                 'if(e.key==="ArrowLeft"){e.preventDefault();var v2=getV();if(v2){try{v2.currentTime=Math.max(0,v2.currentTime-10);}catch(_){}}return;}',
                 'if(e.key==="ArrowRight"){e.preventDefault();var v3=getV();if(v3){try{v3.currentTime=Math.max(0,v3.currentTime+10);}catch(_){}}return;}',
                 'if(e.key==="m"||e.key==="M"){var v4=getV();if(v4){try{v4.muted=!v4.muted;}catch(_){}}return;}',
+                'if(e.key==="i"||e.key==="I"){send("introskip");return;}',
                 'if(e.key==="f"||e.key==="F"){e.preventDefault();send("kinotoggle");return;}',
             '});',
             'var lastDur=0;',
             'function getV(){try{return document.querySelector("video");}catch(_){return null;}}',
-            'function sendDur(){var v=getV();if(v&&v.duration&&isFinite(v.duration)&&Math.abs(v.duration-lastDur)>0.5){lastDur=v.duration;send("dur$"+Math.round(v.duration));}}',
+            'function sendDur(){var v=getV();if(v&&v.duration&&isFinite(v.duration)&&Math.abs(v.duration-lastDur)>0.5){lastDur=v.duration;send("dur$"+v.duration);}}',
             'function onVPlay(){var v=getV();if(!v||v.paused)return;if(cuts.i>0&&v.currentTime<cuts.i&&!v.__mfxSkip){v.__mfxSkip=true;try{v.currentTime=cuts.i;}catch(_){}}}',
             'function sendPos(){var v=getV();if(v&&isFinite(v.currentTime))send("pos$"+v.currentTime);}',
             'function hookV(){var v=getV();if(!v)return false;if(v.__mfx)return true;v.__mfx=true;',

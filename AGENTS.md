@@ -2,7 +2,7 @@
 
 ## Overview
 
-This repository contains a single-file userscript, **`marcflix.user.js`** (userscript name: **`mflix`**), that enhances German streaming sites (`serienstream.to`, `serien.sx`, `aniworld.to`, `serienstream.io`) with:
+This repository contains a single-file userscript, **`marcflix.user.js`** (userscript name: **`mflix`**), that enhances German streaming sites (`serienstream.to`, `serien.sx`, `s.to`, `aniworld.to`, `serienstream.io`, `serienstream.cloud`, `serienstream.cx`) with:
 
 - **Autoplay**: a timer that switches to the next episode
 - **Netflix-style countdown overlay** (bottom-right panel with series backdrop, title, progress bar, "Jetzt abspielen") shown before the switch
@@ -11,6 +11,7 @@ This repository contains a single-file userscript, **`marcflix.user.js`** (users
 - **Intro/Outro cut**: skip the intro and end before the outro
 - **Episode list dropdown**: all seasons/episodes of the current series, per-episode thumbnail, watch progress bar, checkmarks on watched episodes; seasons load lazily when clicked
 - **Resume (Weiterschauen)**: playback position per episode is stored and offered again ("Weiter bei 12:34?")
+- **Community-Intro (3.5)**: TheIntroDB v4 liefert Intro-Fenster; schwebender Skip-Button und Taste I, standardmäßig aktiviert. Manuelle Cuts bleiben unabhängig.
 - **Keyboard**: Space = play/pause, ←/→ = ±10 s, M = mute, F = Kino (works in the top window and inside the player iframe)
 - **Favorites**: per-series episode favorites (`☆`/`★` in the episode list) with a `★ Favoriten` toolbar button and list mode. Stored in `mf-fav-<slug>`.
 - **Queue**: per-series episode queue (`＋` in the episode list). Autoplay, skip, and the ended event play the first queued episode before falling back to the next episode. Stored in `mf-queue-<slug>`.
@@ -47,8 +48,10 @@ The two sides communicate over `window.postMessage` using a `$`-delimited protoc
 | frame → main | `pos$<sec>` | current playback position |
 | frame → main | `ended` | episode finished |
 | frame → main | `play` / `pause` / `resume` | playback state changed |
-| main → frame | `navigate$<url>` | switch the iframe to a new VOE URL |
 | main → frame | `cuts$<intro>$<outro>` | set intro/outro cut values |
+| frame → main | `introskip` | Taste I im aktiven Player löst denselben Intro-Skip aus |
+| main → frame | `state` | Dauer, Position und Wiedergabestatus erneut melden |
+| main → frame | `seek$<sec>` | absolute Wiedergabeposition setzen |
 | main → frame | `sleep` | pause the player |
 
 ### Autoplay flow
@@ -57,7 +60,7 @@ The two sides communicate over `window.postMessage` using a `$`-delimited protoc
 2. When the timer reaches `countdownSec` remaining, a top countdown bar appears (`mf-cd-bar`) showing the next episode.
 3. At 0, `switchEpisode()` is called. `getNext()` consumes the first queue entry before falling back to the next episode; the entry is removed from the queue once the switch starts.
 4. The `ended` event from the player is a second, independent trigger: it stops the timer and starts the countdown bar immediately.
-5. `switchEpisode` uses `history.pushState` + `fetch` of the next episode page to extract the VOE iframe URL, then posts `navigate` to the existing iframe rather than doing a full page reload. On any failure it falls back to `location.href = url`.
+5. `switchEpisode` uses `history.pushState` + `fetch` of the next episode page to extract the VOE iframe URL, then sets `src` on the existing iframe rather than doing a full page reload. On any failure it falls back to `location.href = url`.
 
 ## Persistence (localStorage)
 
@@ -65,8 +68,9 @@ All state is stored directly in `localStorage` (the script declares `@grant none
 
 | Key | Shape | Purpose |
 |---|---|---|
-| `mf-settings` | JSON `{ timerMin, countdownSec, kinoAuto }` | settings panel |
+| `mf-settings` | JSON `{ timerMin, countdownSec, kinoAuto, introDb }` (`introDb`: boolean, Standard an) | settings panel |
 | `mf-sleep-end` | epoch ms timestamp | sleep timer, survives reload |
+| `mf-introdb-<slug>` | JSON `{ "<s>-<e>": { at: epochMs, intro: [{ start_ms, end_ms }] } }` | TheIntroDB-Cache, TTL 30 Tage |
 | `mf-cuts-<slug>` | JSON `{ intro, outro }` | per-series intro/outro (seconds) |
 | `mf-pos-<slug>` | JSON `{ "<s>-<e>": { t: sec, d: sec } }` | resume positions (Weiterschauen) |
 | `mf-fav-<slug>` | JSON `{ "<s>-<e>": 1 }` | per-series episode favorites |
@@ -88,16 +92,27 @@ The `slug` is the series part of the URL (`/serie/<slug>/`).
 - **The script runs on every site.** The userscript metadata ends with `@match *://*/*` as a catch-all. Top-window logic is gated by `isMain()` against the `MAIN` array, but the **iframe branch has no hostname check** — it activates in *any* iframe. Keep `MAIN` and the `@match` list (minus the catch-all) in sync when adding/removing a supported site.
 - `@run-at document-start` means `document.body` does not exist yet; the `onReady()` helper defers work until `DOMContentLoaded`.
 - `@grant none` runs the script in the page context, so it can reach page globals like `jwplayer()` — but the frame side still injects its code as a string `<script>` for reliability. That string is assembled from an array and `.join('')`; editing it means editing a JS string, not normal source.
-- `findPlayer()` picks the iframe whose `src` contains `voe` or `player`, otherwise the widest iframe (>200px). It is called repeatedly, so it must stay idempotent.
+- `findPlayer()` bevorzugt `iframe#player-iframe` bzw. `.inSiteWebStream iframe`, danach VOE-/Redirect-, Player-/Embed-URLs, sonst das breiteste Iframe (>200px, ohne Facebook/Twitter). Die Suche ist idempotent und gegen DOM-Fehler abgesichert.
 - Kino mode has a `setInterval` every 2s that re-applies styles while active, because the host page may reset them. It saves original styles in a `Map` (`savedStyles`) and restores them on exit.
 - The countdown bar has **two entry points**: the timer reaching `countdownSec` (inside `tick()`) and the player `ended` event (`startEndedCountdown()`). Both write `cdBar._nextUrl` and set `cdRunning`; keep that shared state in mind when editing either path.
 - The timer has **two modes**: `videoSynced` (computed from `dur`/`pos` minus the outro cut) vs. a plain `timerMin` fallback. `recalcTimer()` only adjusts the video-synced mode.
-- `loadPlayer()` resolves the VOE URL via a `fetch(..., {redirect:'manual'})` on the redirect target, reading the `Location` header. This is fragile and heavily wrapped in fallbacks that end in a full page reload.
-- `@version` (currently `3.4`) is bumped manually; older commit messages may mention unrelated v15/v16 numbers from before the rename.
+- `loadPlayer()` liest die Player- oder VOE-Redirect-URL aus der geladenen Folgenseite und setzt `iframe.src`. Erst beim Iframe-Load werden URL und Wiedergabezustand umgestellt; nach 20 Sekunden oder bei Fehler folgt ein voller Seitenreload.
+- `@version` (currently `3.5`) is bumped manually; older commit messages may mention unrelated v15/v16 numbers from before the rename.
+
+## Community-Intro (3.5)
+
+- IMDb-ID aus `[data-imdb]`, `.imdb-link` oder IMDb-Titellinks lesen; als Fallback die Serien-Basisseite same-origin laden. Die ermittelte ID bzw. das Lookup-Promise wird je Slug im Tab gehalten.
+- Ohne frischen Cache startet die API-Abfrage beim ersten gültigen `dur` mit `duration_ms` (Millisekunden). So bleibt es bei einer logischen Abfrage pro Folge und Tab; bei Fehler folgt genau ein Versuch ohne Dauer. `pos` aktualisiert ausschließlich die Anzeige. Ohne Dauer bleibt der Button ohne frischen Cache aus.
+- `url` und erfolgreicher Folgenwechsel setzen den Intro-Zustand zurück. Generation und Zustandsvergleich verhindern, dass verspätete Antworten die neue Folge verändern. Ein laufendes Lookup wird bei erneutem Laden derselben Folge geteilt; auch Fehler lösen keine Fetch-Schleife aus.
+- Intro-Fenster werden in Sekunden umgerechnet (`start_ms: null` entspricht 0). Sichtbar bei `start <= vPos < end - 1`; Klick oder Taste I sendet `seek$<end + 0.3>` und blendet den Button bis zum nächsten Reset aus.
+- Der Button liegt mit z-index 100000 über dem Kino-Iframe (99999) und unter der Toolbar (100001). Seine Position folgt dem sichtbaren Player-Rechteck bei Positionsmeldungen, Scrollen, Resize und Kino-Wechsel. Es werden keine Container-Layouts verändert.
+- `mf-cuts-<slug>`, Outro-Timer, Favoriten und Warteschlange bleiben unabhängig von Community-Daten. Credits werden nicht automatisch angewendet.
 
 ## Testing
 
-No automated tests exist. Verification is manual: install in a userscript manager, open a supported episode page, and watch the browser console for `[marcflix]` log lines. Console logging is the only observable test signal (`log()` prefixes everything with `[marcflix]`).
+Für 3.5: `node --check marcflix.user.js` ausführen; zusätzlich den erzeugten Iframe-Code separat parsen (er liegt als String vor). API-Beispiel: `curl -fsS 'https://api.theintrodb.org/v4/media?imdb_id=tt0388629&season=1&episode=1'`. Null-/0-Start, Fenstergrenzen, TTL, Dauer-Fallback, deaktiviertes Setting und verspätete Antworten mit temporären Node-Snippets prüfen; keine Testdateien oder Abhängigkeiten im Repo anlegen.
+
+No automated tests exist. Verification is manual: install in a userscript manager, open a supported episode page, and watch the browser console for `[marcflix]` log lines. Console logging is the only observable test signal (`log()` prefixes everything with `[mflix]`).
 
 ## Repo notes
 
