@@ -12,7 +12,8 @@ This repository contains a single-file userscript, **`marcflix.user.js`** (users
 - **Episode list dropdown**: all seasons/episodes of the current series, per-episode thumbnail, watch progress bar, checkmarks on watched episodes; seasons load lazily when clicked
 - **Resume (Weiterschauen)**: playback position per episode is stored and offered again ("Weiter bei 12:34?")
 - **Keyboard**: Space = play/pause, ←/→ = ±10 s, M = mute, F = Kino (works in the top window and inside the player iframe)
-- **Shuffle**: toolbar toggle (`🔀`) — the next episode (autoplay, ended-event, skip) is picked randomly; prefers unwatched episodes. State persists in `mf-settings.shuffle`.
+- **Favorites**: per-series episode favorites (`☆`/`★` in the episode list) with a `★ Favoriten` toolbar button and list mode. Stored in `mf-fav-<slug>`.
+- **Queue**: per-series episode queue (`＋` in the episode list). Autoplay, skip, and the ended event play the first queued episode before falling back to the next episode. Stored in `mf-queue-<slug>`.
 
 There is **no build system, no package manager, no test runner, and no linter**. The only source file is the userscript itself. The `@version` field is bumped manually.
 
@@ -54,7 +55,7 @@ The two sides communicate over `window.postMessage` using a `$`-delimited protoc
 
 1. `initMain` sets a timer (`timerMin` minutes by default) or a video-synced timer once the frame reports `dur`.
 2. When the timer reaches `countdownSec` remaining, a top countdown bar appears (`mf-cd-bar`) showing the next episode.
-3. At 0, `switchEpisode()` is called.
+3. At 0, `switchEpisode()` is called. `getNext()` consumes the first queue entry before falling back to the next episode; the entry is removed from the queue once the switch starts.
 4. The `ended` event from the player is a second, independent trigger: it stops the timer and starts the countdown bar immediately.
 5. `switchEpisode` uses `history.pushState` + `fetch` of the next episode page to extract the VOE iframe URL, then posts `navigate` to the existing iframe rather than doing a full page reload. On any failure it falls back to `location.href = url`.
 
@@ -64,10 +65,12 @@ All state is stored directly in `localStorage` (the script declares `@grant none
 
 | Key | Shape | Purpose |
 |---|---|---|
-| `mf-settings` | JSON `{ timerMin, countdownSec, kinoAuto, shuffle }` | settings panel + shuffle toggle |
+| `mf-settings` | JSON `{ timerMin, countdownSec, kinoAuto }` | settings panel |
 | `mf-sleep-end` | epoch ms timestamp | sleep timer, survives reload |
 | `mf-cuts-<slug>` | JSON `{ intro, outro }` | per-series intro/outro (seconds) |
 | `mf-pos-<slug>` | JSON `{ "<s>-<e>": { t: sec, d: sec } }` | resume positions (Weiterschauen) |
+| `mf-fav-<slug>` | JSON `{ "<s>-<e>": 1 }` | per-series episode favorites |
+| `mf-queue-<slug>` | JSON `[ "<s>-<e>", ... ]` | per-series play queue (FIFO) |
 
 The `slug` is the series part of the URL (`/serie/<slug>/`).
 
@@ -90,7 +93,7 @@ The `slug` is the series part of the URL (`/serie/<slug>/`).
 - The countdown bar has **two entry points**: the timer reaching `countdownSec` (inside `tick()`) and the player `ended` event (`startEndedCountdown()`). Both write `cdBar._nextUrl` and set `cdRunning`; keep that shared state in mind when editing either path.
 - The timer has **two modes**: `videoSynced` (computed from `dur`/`pos` minus the outro cut) vs. a plain `timerMin` fallback. `recalcTimer()` only adjusts the video-synced mode.
 - `loadPlayer()` resolves the VOE URL via a `fetch(..., {redirect:'manual'})` on the redirect target, reading the `Location` header. This is fragile and heavily wrapped in fallbacks that end in a full page reload.
-- `@version` (currently `1.3`) does **not** match the v15/v16 numbers seen in commit messages; the script was renamed and the version reset. There is no automated versioning.
+- `@version` (currently `3.4`) is bumped manually; older commit messages may mention unrelated v15/v16 numbers from before the rename.
 
 ## Testing
 

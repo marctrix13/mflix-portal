@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         mflix
 // @namespace    http://mflix
-// @version      3.3
-// @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown & Shuffle für serienstream.to, aniworld.to
+// @version      3.4
+// @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown, Favoriten & Warteschlange für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
 // @match        *://serien.sx/*
@@ -19,6 +19,9 @@
 // ==/UserScript==
 
 // ── Changelog ─────────────────────────────────────────────────────────────
+// 3.4  Shuffle entfernt. Favoriten pro Serie (☆/★ in der Folgenliste) und
+//      Warteschlange pro Serie: Folgen per ＋ einreihen, die Autoplay-,
+//      Skip- und Ended-Navigation spielt zuerst die Warteschlange ab.
 // 3.3  Outro-sichere Wiederaufnahme mit Auswahl, vollständiger Staffelkatalog,
 //      Shuffle ohne Wiederholungen, sichere Navigation und Player-Ereignisse,
 //      pausierbarer Countdown und wiederherstellbarer Kino-Modus.
@@ -83,7 +86,6 @@
         var timerMin = settings.timerMin || 22;
         var countdownSec = settings.countdownSec || 7;
         var kinoAuto = settings.kinoAuto || false;
-        var shuffleOn = settings.shuffle || false;
         var kinoActive = false;
         var savedStyles = new Map();
         var timerData = null;
@@ -495,7 +497,7 @@
             if (cdRunning || autoplayCancelled || navigationPending) return;
             cdRunning = true;
             cdBar._nextUrl = nextUrl;
-            cdEpLabel.textContent = shuffleOn ? 'Zufallsfolge' : 'Nächste Folge';
+            cdEpLabel.textContent = isQueuedUrl(nextUrl) ? 'Aus der Warteschlange' : 'Nächste Folge';
             cdEpInfo.textContent = getNextEpInfo(nextUrl);
             showCdCover();
             cdBar.style.display = 'flex';
@@ -727,16 +729,9 @@
         toolbar.insertBefore(listBtn, kinoBtn);
         logo.onclick = function() { listBtn.click(); };
 
-        var randBtn = makeToolBtn('🔀 Shuffle');
-        toolbar.insertBefore(randBtn, kinoBtn);
-
-        function updateShuffleBtn() {
-            randBtn.style.background = shuffleOn ? 'rgba(229,9,20,0.85)' : 'rgba(0,0,0,0.8)';
-            randBtn.title = shuffleOn ? 'Shuffle an – nächste Folge kommt zufällig (Klick = aus)' : 'Shuffle aus – Klick = Zufallsfolgen an';
-        }
-        randBtn.onmouseenter = function() { randBtn.style.background = 'rgba(229,9,20,0.85)'; };
-        randBtn.onmouseleave = function() { updateShuffleBtn(); };
-        updateShuffleBtn();
+        var favBtn = makeToolBtn('★ Favoriten');
+        favBtn.title = 'Favoriten dieser Serie anzeigen';
+        toolbar.insertBefore(favBtn, kinoBtn);
 
         var listPanel = document.createElement('div');
         listPanel.id = 'mf-episode-list';
@@ -744,7 +739,7 @@
             position:'fixed', top:'32px', right:'8px', zIndex:'100002',
             background:'rgba(20,20,20,0.95)', color:'#fff', padding:'12px 16px',
             borderRadius:'6px', fontFamily:'Arial,sans-serif', fontSize:'12px',
-            display:'none', minWidth:'220px', maxWidth:'320px', maxHeight:'70vh',
+            display:'none', minWidth:'240px', maxWidth:'380px', maxHeight:'70vh',
             overflowY:'auto', boxShadow:'0 4px 12px rgba(0,0,0,0.4)'
         });
         document.body.appendChild(listPanel);
@@ -758,9 +753,7 @@
         var seasonFail = {};          // Staffel: letzter Ladeversuch fehlgeschlagen
         var catalogPromise = null;
         var catalogComplete = false;
-        var shuffleBag = [];
-        var catalogVersion = 0;
-        var bagVersion = -1;
+        var showFavorites = false;
 
         function getWatched() {
             var slug = getSlug();
@@ -781,6 +774,104 @@
         }
         function isWatched(s, e) {
             return !!getWatched()[s + '-' + e];
+        }
+
+        function getFavorites() {
+            var slug = getSlug();
+            if (!slug) return {};
+            try {
+                var f = JSON.parse(localStorage.getItem('mf-fav-' + slug));
+                if (f && typeof f === 'object' && !Array.isArray(f)) return f;
+            } catch(_) {}
+            return {};
+        }
+        function isFavorite(s, e) {
+            return !!getFavorites()[s + '-' + e];
+        }
+        function toggleFavorite(s, e) {
+            var slug = getSlug();
+            if (!slug) return;
+            var f = getFavorites();
+            var key = s + '-' + e;
+            if (f[key]) delete f[key];
+            else f[key] = 1;
+            try { localStorage.setItem('mf-fav-' + slug, JSON.stringify(f)); } catch(_) {}
+            renderList();
+        }
+
+        function getQueue() {
+            var slug = getSlug();
+            if (!slug) return [];
+            try {
+                var q = JSON.parse(localStorage.getItem('mf-queue-' + slug));
+                if (Array.isArray(q)) return q.filter(function(key) { return typeof key === 'string' && /^\d+-\d+$/.test(key); });
+            } catch(_) {}
+            return [];
+        }
+        function saveQueue(q) {
+            var slug = getSlug();
+            if (!slug) return;
+            try { localStorage.setItem('mf-queue-' + slug, JSON.stringify(q)); } catch(_) {}
+        }
+        function queueKey(s, e) { return s + '-' + e; }
+        function isQueued(s, e) { return getQueue().indexOf(queueKey(s, e)) !== -1; }
+        function enqueueEp(s, e) {
+            var cur = getCurrent();
+            if (cur && cur.s === s && cur.e === e) return;
+            var q = getQueue();
+            var key = queueKey(s, e);
+            if (q.indexOf(key) === -1) {
+                q.push(key);
+                saveQueue(q);
+                log('Eingereiht: S' + s + ' E' + e);
+            }
+            renderList();
+        }
+        function dequeueEp(s, e) {
+            dequeueKey(queueKey(s, e));
+        }
+        function dequeueKey(key) {
+            var q = getQueue();
+            var i = q.indexOf(key);
+            if (i !== -1) {
+                q.splice(i, 1);
+                saveQueue(q);
+            }
+            renderList();
+        }
+        function dequeueUrl(url) {
+            var ep = episodePath(url);
+            if (!ep) return;
+            var q = getQueue();
+            var i = q.indexOf(queueKey(ep.s, ep.e));
+            if (i !== -1) {
+                q.splice(i, 1);
+                saveQueue(q);
+            }
+        }
+        function isQueuedUrl(url) {
+            var ep = episodePath(url);
+            return !!ep && getQueue().indexOf(queueKey(ep.s, ep.e)) !== -1;
+        }
+        function findEpByKey(key) {
+            var m = String(key).match(/^(\d+)-(\d+)$/);
+            if (!m) return null;
+            var s = +m[1], e = +m[2];
+            var list = listData && listData[s];
+            if (list) {
+                for (var i = 0; i < list.length; i++) {
+                    if (list[i].e === e) return list[i];
+                }
+            }
+            return null;
+        }
+        function epUrlByKey(key) {
+            var ep = findEpByKey(key);
+            if (ep && ep.url) return ep.url;
+            var m = String(key).match(/^(\d+)-(\d+)$/);
+            var base = getSeriesBase();
+            if (!m || !base) return null;
+            return location.origin + base + '/staffel-' + (+m[1]) + '/episode-' + (+m[2]);
         }
         function fetchDocument(url) {
             var controller = new AbortController();
@@ -988,7 +1079,6 @@
                     if (!seasons[n]) seasons[n] = [];
                 });
                 listData = seasons;
-                catalogVersion++;
                 var cur = getCurrent();
                 if (selectedSeason === null || !listData[selectedSeason]) {
                     selectedSeason = (cur && listData[cur.s]) ? cur.s : null;
@@ -1056,6 +1146,8 @@
         }
 
         function renderList() {
+            var savedScroll = listPanel.scrollTop;
+            function finish() { listPanel.scrollTop = savedScroll; }
             listPanel.innerHTML = '';
             if (!listData) return;
             if (!catalogComplete) {
@@ -1071,6 +1163,7 @@
                 empty.textContent = 'Keine Folgen gefunden';
                 Object.assign(empty.style, { opacity:'0.7', fontSize:'11px' });
                 listPanel.appendChild(empty);
+                finish();
                 return;
             }
             var cur = getCurrent();
@@ -1078,52 +1171,107 @@
                 selectedSeason = (cur && listData[cur.s]) ? cur.s : seasonKeys[0];
             }
 
-            // Staffel-Auswahl
-            var selWrap = document.createElement('div');
-            Object.assign(selWrap.style, {
-                display:'flex', flexWrap:'wrap', gap:'4px', marginBottom:'8px',
-                paddingBottom:'8px', borderBottom:'1px solid rgba(255,255,255,0.12)'
-            });
-            seasonKeys.forEach(function(s) {
-                var b = document.createElement('button');
-                b.textContent = 'Staffel ' + s;
-                Object.assign(b.style, {
-                    padding:'3px 8px', fontSize:'11px', cursor:'pointer',
-                    border:'none', borderRadius:'3px',
-                    background: s === selectedSeason ? 'rgba(229,9,20,0.7)' : 'rgba(255,255,255,0.08)',
-                    color:'#fff', transition:'background 0.15s ease'
+            // Warteschlange
+            var queue = getQueue();
+            if (queue.length) {
+                var qWrap = document.createElement('div');
+                Object.assign(qWrap.style, {
+                    marginBottom:'8px', paddingBottom:'8px',
+                    borderBottom:'1px solid rgba(255,255,255,0.12)'
                 });
-                b.onmouseenter = function() { if (s !== selectedSeason) b.style.background = 'rgba(229,9,20,0.4)'; };
-                b.onmouseleave = function() { if (s !== selectedSeason) b.style.background = 'rgba(255,255,255,0.08)'; };
-                b.onclick = function(ev) {
-                    if (ev) ev.stopPropagation();
-                    selectedSeason = s;
-                    renderList();
-                    if (fillSeason) fillSeason(s);
-                };
-                selWrap.appendChild(b);
-            });
-            listPanel.appendChild(selWrap);
-
-            if (!listData[selectedSeason] || !listData[selectedSeason].length) {
-                var emptyEp = document.createElement('div');
-                emptyEp.textContent = seasonLoading[selectedSeason] ? 'Staffel ' + selectedSeason + ' wird geladen…' : (seasonFail[selectedSeason] ? 'Staffel ' + selectedSeason + ': Laden fehlgeschlagen – erneut antippen' : 'Staffel ' + selectedSeason + ' antippen, um Folgen zu laden');
-                Object.assign(emptyEp.style, { opacity:'0.7', fontSize:'11px', padding:'2px 0' });
-                listPanel.appendChild(emptyEp);
-                return;
+                var qHead = document.createElement('div');
+                qHead.textContent = 'Warteschlange (' + queue.length + ')';
+                Object.assign(qHead.style, { fontWeight:'700', marginBottom:'4px', fontSize:'11px' });
+                qWrap.appendChild(qHead);
+                queue.forEach(function(key, idx) {
+                    var qEp = findEpByKey(key);
+                    var qUrl = epUrlByKey(key);
+                    var qRow = document.createElement('div');
+                    Object.assign(qRow.style, {
+                        display:'flex', alignItems:'center', gap:'6px',
+                        padding:'3px 4px', borderRadius:'3px',
+                        cursor: qUrl ? 'pointer' : 'default'
+                    });
+                    qRow.onmouseenter = function() { qRow.style.background = 'rgba(255,255,255,0.08)'; };
+                    qRow.onmouseleave = function() { qRow.style.background = 'transparent'; };
+                    var qLabel = document.createElement('span');
+                    Object.assign(qLabel.style, { flex:'1', minWidth:'0', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis', fontSize:'11px' });
+                    var qParts = key.match(/^(\d+)-(\d+)$/) || [0, '?', '?'];
+                    qLabel.textContent = (idx + 1) + '. S' + qParts[1] + ' E' + qParts[2] + (qEp && qEp.name ? '  ' + qEp.name : '');
+                    qRow.appendChild(qLabel);
+                    var qPlay = document.createElement('span');
+                    qPlay.textContent = '▶';
+                    qPlay.title = 'Jetzt abspielen';
+                    Object.assign(qPlay.style, { flexShrink:'0', cursor:'pointer', fontSize:'11px', padding:'0 2px', opacity:'0.8' });
+                    qPlay.onclick = function(ev) {
+                        ev.stopPropagation();
+                        if (!qUrl) return;
+                        listPanel.style.display = 'none';
+                        switchEpisode(qUrl);
+                    };
+                    qRow.appendChild(qPlay);
+                    var qDel = document.createElement('span');
+                    qDel.textContent = '✕';
+                    qDel.title = 'Aus der Warteschlange entfernen';
+                    Object.assign(qDel.style, { flexShrink:'0', cursor:'pointer', fontSize:'11px', padding:'0 2px', opacity:'0.65' });
+                    qDel.onclick = function(ev) {
+                        ev.stopPropagation();
+                        dequeueKey(key);
+                    };
+                    qRow.appendChild(qDel);
+                    if (qUrl) {
+                        qRow.onclick = function() {
+                            listPanel.style.display = 'none';
+                            switchEpisode(qUrl);
+                        };
+                    }
+                    qWrap.appendChild(qRow);
+                });
+                listPanel.appendChild(qWrap);
             }
 
-            var eps = listData[selectedSeason].slice().sort(function(a, b) { return a.e - b.e; });
+            // Umschalter Staffeln / Favoriten
+            var modeWrap = document.createElement('div');
+            Object.assign(modeWrap.style, { display:'flex', gap:'4px', marginBottom:'8px' });
+            function modeButton(label, active, onclick) {
+                var b = document.createElement('button');
+                b.textContent = label;
+                Object.assign(b.style, {
+                    flex:'1', padding:'3px 8px', fontSize:'11px', cursor:'pointer',
+                    border:'none', borderRadius:'3px', color:'#fff',
+                    background: active ? 'rgba(229,9,20,0.7)' : 'rgba(255,255,255,0.08)',
+                    transition:'background 0.15s ease'
+                });
+                b.onclick = function(ev) {
+                    if (ev) ev.stopPropagation();
+                    onclick();
+                };
+                return b;
+            }
+            modeWrap.appendChild(modeButton('Staffeln', !showFavorites, function() {
+                showFavorites = false;
+                renderList();
+            }));
+            modeWrap.appendChild(modeButton('★ Favoriten', showFavorites, function() {
+                showFavorites = true;
+                renderList();
+                if (!catalogComplete) loadEpisodeList();
+            }));
+            listPanel.appendChild(modeWrap);
+
             var posMap = getPosMap();
             var watchedMap = getWatched();
-            eps.forEach(function(ep) {
+
+            function makeEpRow(ep) {
                 var watched = !!watchedMap[ep.s + '-' + ep.e];
                 var isCur = cur && cur.s === ep.s && cur.e === ep.e;
+                var favorite = isFavorite(ep.s, ep.e);
+                var queued = isQueued(ep.s, ep.e);
                 var pRec = posMap[ep.s + '-' + ep.e];
                 if (pRec && pRec.t < 20) pRec = null;
                 var row = document.createElement('button');
                 Object.assign(row.style, {
-                    display:'flex', width:'100%', textAlign:'left', alignItems:'center', gap:'8px',
+                    display:'flex', width:'100%', textAlign:'left', alignItems:'center', gap:'6px',
                     padding:'4px 6px', marginBottom:'2px', fontSize:'11px',
                     border:'none', borderRadius:'3px', cursor:'pointer',
                     background: isCur ? 'rgba(229,9,20,0.4)' : 'rgba(255,255,255,0.06)',
@@ -1158,14 +1306,105 @@
                 Object.assign(tail.style, { flexShrink:'0', opacity:'0.75', fontSize:'10px' });
                 tail.textContent = (pRec ? fmtTime(pRec.t) : '') + (watched ? ' ✓' : '');
                 row.appendChild(tail);
+                var star = document.createElement('span');
+                star.textContent = favorite ? '★' : '☆';
+                star.title = favorite ? 'Favorit entfernen' : 'Als Favorit merken';
+                Object.assign(star.style, {
+                    flexShrink:'0', cursor:'pointer', fontSize:'14px', lineHeight:'1',
+                    padding:'0 2px', color: favorite ? '#e5b80b' : 'rgba(255,255,255,0.4)'
+                });
+                star.onclick = function(ev) {
+                    ev.stopPropagation();
+                    toggleFavorite(ep.s, ep.e);
+                };
+                row.appendChild(star);
+                var add = document.createElement('span');
+                add.textContent = queued ? '✓' : '＋';
+                add.title = queued ? 'Aus der Warteschlange entfernen' : 'In die Warteschlange einreihen';
+                Object.assign(add.style, {
+                    flexShrink:'0', cursor:'pointer', fontSize:'13px', lineHeight:'1',
+                    padding:'0 2px', color: queued ? '#7fd0c0' : 'rgba(255,255,255,0.55)'
+                });
+                add.onclick = function(ev) {
+                    ev.stopPropagation();
+                    if (queued) dequeueEp(ep.s, ep.e);
+                    else enqueueEp(ep.s, ep.e);
+                };
+                if (isCur) {
+                    add.title = 'Läuft gerade';
+                    add.style.opacity = '0.25';
+                    add.style.cursor = 'default';
+                }
+                row.appendChild(add);
                 row.onmouseenter = function() { row.style.background = 'rgba(229,9,20,0.75)'; row.style.color = '#fff'; };
                 row.onmouseleave = function() { row.style.background = isCur ? 'rgba(229,9,20,0.4)' : 'rgba(255,255,255,0.06)'; row.style.color = watched ? '#7fd0c0' : '#fff'; };
                 row.onclick = function() {
                     listPanel.style.display = 'none';
                     switchEpisode(ep.url);
                 };
-                listPanel.appendChild(row);
+                return row;
+            }
+
+            if (showFavorites) {
+                var favs = [];
+                Object.keys(listData).forEach(function(s) {
+                    (listData[s] || []).forEach(function(ep) {
+                        if (isFavorite(ep.s, ep.e)) favs.push(ep);
+                    });
+                });
+                favs.sort(function(a, b) { return a.s - b.s || a.e - b.e; });
+                if (!favs.length) {
+                    var noFav = document.createElement('div');
+                    noFav.textContent = 'Noch keine Favoriten – in der Folgenliste ☆ antippen';
+                    Object.assign(noFav.style, { opacity:'0.7', fontSize:'11px', padding:'2px 0' });
+                    listPanel.appendChild(noFav);
+                    finish();
+                    return;
+                }
+                favs.forEach(function(ep) { listPanel.appendChild(makeEpRow(ep)); });
+                finish();
+                return;
+            }
+
+            // Staffel-Auswahl
+            var selWrap = document.createElement('div');
+            Object.assign(selWrap.style, {
+                display:'flex', flexWrap:'wrap', gap:'4px', marginBottom:'8px',
+                paddingBottom:'8px', borderBottom:'1px solid rgba(255,255,255,0.12)'
             });
+            seasonKeys.forEach(function(s) {
+                var b = document.createElement('button');
+                b.textContent = 'Staffel ' + s;
+                Object.assign(b.style, {
+                    padding:'3px 8px', fontSize:'11px', cursor:'pointer',
+                    border:'none', borderRadius:'3px',
+                    background: s === selectedSeason ? 'rgba(229,9,20,0.7)' : 'rgba(255,255,255,0.08)',
+                    color:'#fff', transition:'background 0.15s ease'
+                });
+                b.onmouseenter = function() { if (s !== selectedSeason) b.style.background = 'rgba(229,9,20,0.4)'; };
+                b.onmouseleave = function() { if (s !== selectedSeason) b.style.background = 'rgba(255,255,255,0.08)'; };
+                b.onclick = function(ev) {
+                    if (ev) ev.stopPropagation();
+                    selectedSeason = s;
+                    renderList();
+                    if (fillSeason) fillSeason(s);
+                };
+                selWrap.appendChild(b);
+            });
+            listPanel.appendChild(selWrap);
+
+            if (!listData[selectedSeason] || !listData[selectedSeason].length) {
+                var emptyEp = document.createElement('div');
+                emptyEp.textContent = seasonLoading[selectedSeason] ? 'Staffel ' + selectedSeason + ' wird geladen…' : (seasonFail[selectedSeason] ? 'Staffel ' + selectedSeason + ': Laden fehlgeschlagen – erneut antippen' : 'Staffel ' + selectedSeason + ' antippen, um Folgen zu laden');
+                Object.assign(emptyEp.style, { opacity:'0.7', fontSize:'11px', padding:'2px 0' });
+                listPanel.appendChild(emptyEp);
+                finish();
+                return;
+            }
+
+            var eps = listData[selectedSeason].slice().sort(function(a, b) { return a.e - b.e; });
+            eps.forEach(function(ep) { listPanel.appendChild(makeEpRow(ep)); });
+            finish();
         }
 
         listBtn.onclick = function(e) {
@@ -1173,6 +1412,7 @@
             var open = listPanel.style.display !== 'none';
             listPanel.style.display = open ? 'none' : 'block';
             if (!open) {
+                showFavorites = false;
                 if (listData) {
                     var cur = getCurrent();
                     if (cur && listData[cur.s]) selectedSeason = cur.s;
@@ -1189,25 +1429,14 @@
             }
         });
 
-        randBtn.onclick = function(e) {
+        favBtn.onclick = function(e) {
             e.stopPropagation();
             settingsPanel.style.display = 'none';
             sleepPop.style.display = 'none';
-            listPanel.style.display = 'none';
-            shuffleOn = !shuffleOn;
-            var s = loadSet(); s.shuffle = shuffleOn; saveSet(s);
-            log('Shuffle ' + (shuffleOn ? 'an' : 'aus'));
-            updateShuffleBtn();
-            shuffleBag = [];
-            // Eine bereits sichtbare Vorschau muss zum neuen Modus passen.
-            var replaceCountdown = cdRunning;
-            if (replaceCountdown) cancelCountdown(false);
-            autoplayCancelled = false;
-            if (shuffleOn) loadEpisodeList();
-            if (replaceCountdown) {
-                if (ended) requestNext(function(n) { if (n) startEndedCountdown(n); });
-                else startTimer(vLen ? vLen - vPos - getCuts().outro : null);
-            }
+            showFavorites = true;
+            listPanel.style.display = 'block';
+            if (listData) renderList();
+            if (!catalogComplete) loadEpisodeList();
         };
 
         // ═══ KINO ══════════════════════════════════════════════
@@ -1454,7 +1683,7 @@
                         if (timerData !== data || data.remain > countdownSec) return;
                         if (!n) { stopTimer(); return; }
                         cdBar._nextUrl = n;
-                        cdEpLabel.textContent = shuffleOn ? 'Zufallsfolge' : 'Nächste Folge';
+                        cdEpLabel.textContent = isQueuedUrl(n) ? 'Aus der Warteschlange' : 'Nächste Folge';
                         cdEpInfo.textContent = getNextEpInfo(n);
                         showCdCover();
                         cdBar.style.display = 'flex';
@@ -1543,31 +1772,24 @@
             return m ? { s: +m[1], e: +m[2] } : null;
         }
 
-        function randomEpUrl(cur) {
-            var all = [];
-            Object.keys(listData || {}).forEach(function(s) {
-                (listData[s] || []).forEach(function(ep) {
-                    if (ep.url && !(cur && ep.s === cur.s && ep.e === cur.e)) all.push(ep);
-                });
-            });
-            var watched = getWatched();
-            var fresh = all.filter(function(ep) { return !watched[ep.s + '-' + ep.e]; });
-            var pool = fresh.length ? fresh : all;
-            var allowed = {};
-            pool.forEach(function(ep) { allowed[ep.url] = true; });
-            if (bagVersion !== catalogVersion) { shuffleBag = []; bagVersion = catalogVersion; }
-            shuffleBag = shuffleBag.filter(function(url) { return allowed[url]; });
-            if (!shuffleBag.length) {
-                shuffleBag = pool.map(function(ep) { return ep.url; });
-                for (var i = shuffleBag.length - 1; i > 0; i--) {
-                    var j = Math.floor(Math.random() * (i + 1));
-                    var tmp = shuffleBag[i]; shuffleBag[i] = shuffleBag[j]; shuffleBag[j] = tmp;
-                }
-            }
-            return shuffleBag.pop() || null;
-        }
-
         function getNext() {
+            var q = getQueue();
+            var now = getCurrent();
+            while (q.length) {
+                var qm = q[0].match(/^(\d+)-(\d+)$/);
+                if (now && qm && +qm[1] === now.s && +qm[2] === now.e) {
+                    q.shift();
+                    saveQueue(q);
+                    continue;
+                }
+                var queued = epUrlByKey(q[0]);
+                if (queued) {
+                    log('Warteschlange: ' + q[0]);
+                    return Promise.resolve(queued);
+                }
+                q.shift();
+                saveQueue(q);
+            }
             return loadEpisodeList().then(function(complete) {
                 if (!complete) {
                     log('Keine Folgenwahl: erst den vollständigen Katalog laden');
@@ -1575,7 +1797,6 @@
                 }
                 var cur = getCurrent();
                 if (!cur) return null;
-                if (shuffleOn) return randomEpUrl(cur);
                 var all = [];
                 Object.keys(listData).forEach(function(n) { all = all.concat(listData[n]); });
                 all.sort(function(a, b) { return a.s - b.s || a.e - b.e; });
@@ -1600,6 +1821,7 @@
 
         function switchEpisode(url) {
             if (!episodePath(url) || navigationPending) return;
+            dequeueUrl(url);
             log('Switch:', url);
             navigationPending = true;
             nextRequest++;
@@ -1654,7 +1876,8 @@
         }
 
         window.addEventListener('popstate', function() { location.reload(); });
-        // Auch gespeichertes Shuffle erhält nach einem Reload alle Staffeln.
+        // Der Katalog wird immer vollständig geladen, damit Favoriten und
+        // Warteschlange auch nach einem Reload alle Staffeln kennen.
         loadEpisodeList();
         pushCuts();
         sendToPlayer('state');
