@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         mflix
 // @namespace    http://mflix
-// @version      3.8
+// @version      3.9
 // @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown, Favoriten & Warteschlange für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
@@ -19,6 +19,7 @@
 // ==/UserScript==
 
 // ── Changelog ─────────────────────────────────────────────────────────────
+// 3.9  Permanente Timer-Anzeige unten links entfernt.
 // 3.8  Bestätigte Skips, Player-Vollbild, Ruhemodus und manuelle Marken.
 // 3.7  Zusammenfassung separat überspringen; Vollbild und Scrollsperre.
 // 3.6  Pause bleibt Pause: Tauscht der Player das <video>-Element aus
@@ -288,26 +289,6 @@
                 sleepPop.style.display = 'none';
             }
         });
-
-        // ═══ TIMER DISPLAY (bottom left) ═══════════════════════
-        var timerDisp = document.createElement('div');
-        timerDisp.id = 'mf-timer-disp';
-        Object.assign(timerDisp.style, {
-            position:'fixed', bottom:'8px', left:'8px', zIndex:'100001',
-            background:'rgba(0,0,0,0.45)', color:'#fff', padding:'3px 8px',
-            borderRadius:'3px', fontFamily:'Arial,sans-serif', fontSize:'11px',
-            cursor:'pointer', userSelect:'none', opacity:'0.5',
-            transition:'opacity 0.3s ease'
-        });
-        timerDisp.onmouseenter = function() { timerDisp.style.opacity = '1'; };
-        timerDisp.onmouseleave = function() { timerDisp.style.opacity = '0.5'; };
-        timerDisp.onclick = function() {
-            if (timerData) {
-                if (timerData.paused) timerData._resume();
-                else timerData._pause();
-            }
-        };
-        document.body.appendChild(timerDisp);
 
         // ═══ NETFLIX-COUNTDOWN (Overlay unten rechts) ══════════
         var coverUrl = (function() {
@@ -2003,21 +1984,19 @@
             var selecting = false;
             var data = { remain: total, paused: false, videoSynced: synced, h: null };
             timerData = data;
-            data._pause = function() { data.paused = true; updateDisp(); };
-            data._resume = function() { data.paused = false; updateDisp(); };
+            data._pause = function() { data.paused = true; };
+            data._resume = function() { data.paused = false; };
             data._stop = function() {
                 clearInterval(data.h);
-                if (timerData === data) { timerData = null; timerDisp.textContent = ''; }
+                if (timerData === data) { timerData = null; }
             };
             data.h = setInterval(tick, 1000);
             if (playbackPaused || pendingResume !== null) data._pause();
-            updateDisp();
 
             function tick() {
                 if (data.paused || playbackPaused || pendingResume !== null || selecting || timerData !== data) return;
                 data.remain = Math.max(0, data.remain - 1);
-                updateDisp();
-                if (data.remain <= countdownSec && !cdRunning) {
+                    if (data.remain <= countdownSec && !cdRunning) {
                     selecting = true;
                     requestNext(function(n) {
                         selecting = false;
@@ -2041,10 +2020,7 @@
                 if (data.remain <= 0 && cdBar._nextUrl) cancelCountdown(true);
             }
 
-            function updateDisp() {
-                var r = Math.max(0, data.remain);
-                timerDisp.textContent = (data.paused ? '⏸ ' : '⏱ ') + Math.floor(r / 60) + ':' + (r % 60 < 10 ? '0' : '') + r % 60;
-            }
+
         }
 
         function stopTimer() { if (timerData) timerData._stop(); }
