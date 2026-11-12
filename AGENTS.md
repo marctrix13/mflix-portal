@@ -97,7 +97,10 @@ The `slug` is the series part of the URL (`/serie/<slug>/`).
 - The countdown bar has **two entry points**: the timer reaching `countdownSec` (inside `tick()`) and the player `ended` event (`startEndedCountdown()`). Both write `cdBar._nextUrl` and set `cdRunning`; keep that shared state in mind when editing either path.
 - The timer has **two modes**: `videoSynced` (computed from `dur`/`pos` minus the outro cut) vs. a plain `timerMin` fallback. `recalcTimer()` only adjusts the video-synced mode.
 - `loadPlayer()` liest die Player- oder VOE-Redirect-URL aus der geladenen Folgenseite und setzt `iframe.src`. Erst beim Iframe-Load werden URL und Wiedergabezustand umgestellt; nach 20 Sekunden oder bei Fehler folgt ein voller Seitenreload.
-- `@version` (currently `3.5`) is bumped manually; older commit messages may mention unrelated v15/v16 numbers from before the rename.
+- **Pause gehört dem Nutzer (3.6).** Der Frame merkt sich in `pausedByUser`, ob pausiert wurde, und `tryPlay()` startet dann nicht. Ohne diese Sperre hat `hookV()` jedes vom Player neu erzeugte `<video>` (Qualitätswechsel, Werbung, Quellenwechsel) sofort wieder abgespielt; die Pause war damit nach spätestens einer Sekunde weg.
+- **Tasten im Frame greifen in der Capture-Phase** (`addEventListener('keydown', …, true)`) und rufen für behandelte Tasten `stopImmediatePropagation()`. Sonst lösen Space, ←/→ und M zusätzlich die Tastenkürzel des Players aus, und die Aktion passiert zweimal (Pause wird sofort wieder aufgehoben, Sprünge doppelt).
+- Eine startende Wiedergabe beendet die „Weiter bei …?“-Leiste (`pendingResume = null`) und sendet kein `sleep` mehr. Das frühere Pausieren dort hat jedes Play sofort wieder umgedreht, solange die Leiste stand.
+- `@version` (currently `3.6`) is bumped manually; older commit messages may mention unrelated v15/v16 numbers from before the rename.
 
 ## Community-Intro (3.5)
 

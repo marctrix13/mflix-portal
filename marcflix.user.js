@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         mflix
 // @namespace    http://mflix
-// @version      3.5
+// @version      3.6
 // @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown, Favoriten & Warteschlange für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
@@ -19,6 +19,10 @@
 // ==/UserScript==
 
 // ── Changelog ─────────────────────────────────────────────────────────────
+// 3.6  Pause bleibt Pause: Tauscht der Player das <video>-Element aus
+//      (Qualität, Werbung), startet mflix die Wiedergabe nicht mehr von
+//      selbst. Tasten greifen vor dem Player und lösen nicht doppelt aus;
+//      die „Weiter bei …?“-Leiste blockiert Play/Pause nicht mehr.
 // 3.5  Community-Intro über TheIntroDB v4 mit IMDb-Erkennung, 30-Tage-Cache,
 //      Skip-Button und Taste I. Player-Nachrichten und Zahlenprüfung abgesichert.
 // 3.4  Shuffle entfernt. Favoriten pro Serie (☆/★ in der Folgenliste) und
@@ -625,6 +629,7 @@
         document.body.appendChild(resumeBox);
 
         function hideResume() {
+            pendingResume = null;
             resumeBox.style.display = 'none';
         }
         function showResume(t) {
@@ -1653,7 +1658,7 @@
             var tag = (e.target && e.target.tagName) || '';
             if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
             if (e.target && e.target.isContentEditable) return;
-            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
             if ((e.key === 'i' || e.key === 'I') && introBtn.style.display !== 'none') {
                 e.preventDefault(); skipIntro(); return;
             }
@@ -1829,7 +1834,11 @@
                 if (timerData) timerData._pause();
             }
             if (a[1] === 'play' || a[1] === 'resume') {
-                if (pendingResume !== null) { sendToPlayer('sleep'); return; }
+                // Laeuft die Wiedergabe an, ist die Frage nach der Position
+                // erledigt: die aktuelle Stelle gewinnt. Frueher wurde hier
+                // pausiert, was jedes Play sofort wieder umgedreht hat,
+                // solange die Leiste noch stand.
+                if (pendingResume !== null) hideResume();
                 playbackPaused = false;
                 if (!ended && !autoplayCancelled) {
                     if (timerData) timerData._resume();
@@ -2081,7 +2090,7 @@
             '(function(){',
             'if(window.__mflixFrame)return;window.__mflixFrame=true;',
             'var P="' + PREFIX + '";',
-            'var cuts={i:0,o:0};var active=false;',
+            'var cuts={i:0,o:0};var active=false;var pausedByUser=false;',
             'function activate(){if(active)return;active=true;hookV();setupJW();setInterval(function(){hookV();sendDur();sendPos();setupJW();},1000);}',
             'function send(m){try{window.top.postMessage(P+"$"+m,"*");}catch(_){}}',
             'send("url");',
@@ -2098,14 +2107,15 @@
                 'if(a[1]==="toggle"){var tg=getV();if(tg){try{if(tg.paused){tg.play();}else{tg.pause();}}catch(_){}}}',
                 'if(a[1]==="mute"){var mu=getV();if(mu){try{mu.muted=!mu.muted;}catch(_){}}}',
             '});',
-            'window.addEventListener("keydown",function(e){if(!active)return;var tg=e.target&&e.target.tagName;if(tg==="INPUT"||tg==="TEXTAREA"||tg==="SELECT"||(e.target&&e.target.isContentEditable))return;if(e.ctrlKey||e.metaKey||e.altKey)return;',
-                'if(e.key===" "||e.code==="Space"){e.preventDefault();var v1=getV();if(v1){try{if(v1.paused){v1.play();}else{v1.pause();}}catch(_){}}return;}',
-                'if(e.key==="ArrowLeft"){e.preventDefault();var v2=getV();if(v2){try{v2.currentTime=Math.max(0,v2.currentTime-10);}catch(_){}}return;}',
-                'if(e.key==="ArrowRight"){e.preventDefault();var v3=getV();if(v3){try{v3.currentTime=Math.max(0,v3.currentTime+10);}catch(_){}}return;}',
-                'if(e.key==="m"||e.key==="M"){var v4=getV();if(v4){try{v4.muted=!v4.muted;}catch(_){}}return;}',
-                'if(e.key==="i"||e.key==="I"){send("introskip");return;}',
-                'if(e.key==="f"||e.key==="F"){e.preventDefault();send("kinotoggle");return;}',
-            '});',
+            'window.addEventListener("keydown",function(e){if(!active||e.repeat)return;var tg=e.target&&e.target.tagName;if(tg==="INPUT"||tg==="TEXTAREA"||tg==="SELECT"||(e.target&&e.target.isContentEditable))return;if(e.ctrlKey||e.metaKey||e.altKey)return;',
+                'function stop(){e.preventDefault();if(e.stopImmediatePropagation)e.stopImmediatePropagation();}',
+                'if(e.key===" "||e.code==="Space"){stop();var v1=getV();if(v1){try{if(v1.paused){v1.play();}else{v1.pause();}}catch(_){}}return;}',
+                'if(e.key==="ArrowLeft"){stop();var v2=getV();if(v2){try{v2.currentTime=Math.max(0,v2.currentTime-10);}catch(_){}}return;}',
+                'if(e.key==="ArrowRight"){stop();var v3=getV();if(v3){try{v3.currentTime=Math.max(0,v3.currentTime+10);}catch(_){}}return;}',
+                'if(e.key==="m"||e.key==="M"){stop();var v4=getV();if(v4){try{v4.muted=!v4.muted;}catch(_){}}return;}',
+                'if(e.key==="i"||e.key==="I"){stop();send("introskip");return;}',
+                'if(e.key==="f"||e.key==="F"){stop();send("kinotoggle");return;}',
+            '},true);',
             'var lastDur=0;',
             'function getV(){try{return document.querySelector("video");}catch(_){return null;}}',
             'function sendDur(){var v=getV();if(v&&v.duration&&isFinite(v.duration)&&Math.abs(v.duration-lastDur)>0.5){lastDur=v.duration;send("dur$"+v.duration);}}',
@@ -2114,8 +2124,8 @@
             'function hookV(){var v=getV();if(!v)return false;if(v.__mfx)return true;v.__mfx=true;',
                 'v.addEventListener("durationchange",sendDur);',
                 'v.addEventListener("loadedmetadata",sendDur);',
-                'v.addEventListener("play",function(){onVPlay();send("play");});',
-                'v.addEventListener("pause",function(){sendPos();if(!v.ended)send("pause");});',
+                'v.addEventListener("play",function(){pausedByUser=false;onVPlay();send("play");});',
+                'v.addEventListener("pause",function(){sendPos();if(!v.ended){pausedByUser=true;send("pause");}});',
                 'v.addEventListener("ended",function(){send("ended");});',
                 'v.addEventListener("seeked",sendPos);',
                 'v.addEventListener("seeking",sendPos);',
@@ -2124,6 +2134,7 @@
                 'sendDur();tryPlay();',
                 'return true;}',
             'function tryPlay(){',
+                'if(pausedByUser)return;',
                 'try{var p=jwplayer();if(p)p.play(true);}catch(_){}',
                 'var v=document.querySelector("video");',
                 'if(v&&v.paused){',
