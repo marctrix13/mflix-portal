@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         mflix
 // @namespace    http://mflix
-// @version      3.6
+// @version      3.7
 // @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown, Favoriten & Warteschlange für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
@@ -19,6 +19,7 @@
 // ==/UserScript==
 
 // ── Changelog ─────────────────────────────────────────────────────────────
+// 3.7  Zusammenfassung separat überspringen; Vollbild und Scrollsperre.
 // 3.6  Pause bleibt Pause: Tauscht der Player das <video>-Element aus
 //      (Qualität, Werbung), startet mflix die Wiedergabe nicht mehr von
 //      selbst. Tasten greifen vor dem Player und lösen nicht doppelt aus;
@@ -428,17 +429,22 @@
         document.body.appendChild(introBtn);
 
         function parseIntro(data) {
-            if (!data || !Array.isArray(data.intro)) return [];
-            return data.intro.reduce(function(result, part) {
+            var parts = [];
+            ['recap', 'intro'].forEach(function(type) {
+                if (data && Array.isArray(data[type])) data[type].forEach(function(part) {
+                    if (part) parts.push(Object.assign({}, part, { type:type }));
+                });
+            });
+            return parts.reduce(function(result, part) {
                 if (!part || typeof part.end_ms !== 'number' || !isFinite(part.end_ms)) return result;
                 var start = part.start_ms == null ? 0 : part.start_ms;
                 if (typeof start !== 'number' || !isFinite(start) || start < 0 || part.end_ms <= start) return result;
-                result.push({ start: start / 1000, end: part.end_ms / 1000 });
+                result.push({ start: start / 1000, end: part.end_ms / 1000, type:part.type });
                 return result;
             }, []);
         }
         function currentIntro() {
-            if (!introDbEnabled || !introState || introState.skipped || navigationPending || ended || pendingResume !== null) return null;
+            if (!introDbEnabled || !introState || navigationPending || ended || pendingResume !== null) return null;
             for (var i = 0; i < introState.parts.length; i++) {
                 var part = introState.parts[i];
                 if (vPos >= part.start && vPos < part.end - 1 && (!vLen || part.end <= vLen)) return part;
@@ -447,7 +453,9 @@
         }
         function updateIntroButton() {
             introBtn.style.display = 'none';
-            if (!currentIntro()) return;
+            var part = currentIntro();
+            if (!part) return;
+            introBtn.textContent = part.type === 'recap' ? '⏭ Zusammenfassung überspringen' : '⏭ Intro überspringen';
             try {
                 var player = findPlayer();
                 if (!player) return;
@@ -456,16 +464,16 @@
                 var top = Math.max(0, rect.top), bottom = Math.min(window.innerHeight, rect.bottom);
                 if (right - left < 240 || bottom - top < 80) return;
                 introBtn.style.left = (left + 16) + 'px';
-                introBtn.style.top = (bottom - 64) + 'px';
+                introBtn.style.top = (bottom - 110) + 'px';
                 introBtn.style.display = 'block';
             } catch(_) {}
         }
         function skipIntro() {
             var part = currentIntro();
             if (!part || introBtn.style.display === 'none') return;
-            introState.skipped = true;
+            vPos = Math.min(vLen || Infinity, part.end + 0.05);
             introBtn.style.display = 'none';
-            sendToPlayer('seek$' + (part.end + 0.3));
+            sendToPlayer('seek$' + vPos);
             log('Community-Intro übersprungen bis ' + (part.end + 0.3) + 's');
         }
         introBtn.onclick = skipIntro;
@@ -500,7 +508,7 @@
                 var cache = JSON.parse(localStorage.getItem('mf-introdb-' + slug));
                 var entry = cache && cache[key];
                 if (entry && typeof entry.at === 'number' && entry.at <= Date.now() &&
-                    Date.now() - entry.at < 30 * 86400000 && Array.isArray(entry.intro)) return entry;
+                    Date.now() - entry.at < 30 * 86400000 && Array.isArray(entry.intro) && Array.isArray(entry.recap)) return entry;
             } catch(_) {}
             return null;
         }
@@ -508,7 +516,7 @@
             try {
                 var cache = JSON.parse(localStorage.getItem('mf-introdb-' + slug));
                 if (!cache || typeof cache !== 'object' || Array.isArray(cache)) cache = {};
-                cache[key] = { at: Date.now(), intro: data.intro };
+                cache[key] = { at: Date.now(), intro: data.intro || [], recap: data.recap || [] };
                 localStorage.setItem('mf-introdb-' + slug, JSON.stringify(cache));
             } catch(_) {}
         }
@@ -554,7 +562,7 @@
                         return fetchIntro(url);
                     });
                 }).then(function(data) {
-                    if (data && Array.isArray(data.intro)) saveIntroCache(state.slug, state.key, data);
+                    if (data && (Array.isArray(data.intro) || Array.isArray(data.recap))) saveIntroCache(state.slug, state.key, data);
                     return data;
                 }).catch(function(err) { log('TheIntroDB nicht verfügbar:', err.message); return null; });
             }
@@ -836,7 +844,7 @@
             introToggle.type = 'checkbox';
             introToggle.checked = introDbEnabled;
             introRow.appendChild(introToggle);
-            introRow.appendChild(document.createTextNode('Community-Intro (TheIntroDB)'));
+            introRow.appendChild(document.createTextNode('Intro & Zusammenfassung (TheIntroDB)'));
             settingsPanel.appendChild(introRow);
             introToggle.onchange = function() {
                 introDbEnabled = introToggle.checked;
@@ -1625,7 +1633,7 @@
             try {
                 var els = document.querySelectorAll(sel);
                 for (var i = 0; i < els.length; i++) {
-                    if (els[i].style.display !== 'none') {
+                    if (els[i].style.display !== 'none' && !els[i].contains(findPlayer())) {
                         if (!kinoHidden.some(function(entry) { return entry.el === els[i]; }))
                             kinoHidden.push({ el: els[i], display: els[i].style.display });
                         els[i].style.display = 'none';
@@ -1644,12 +1652,14 @@
 
         kinoBtn.onclick = function() {
             if (kinoActive) {
-                unapplyKino();
                 kinoActive = false;
+                unapplyKino();
+                if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function() {});
                 kinoBtn.textContent = '⬜ Kino';
             } else {
-                applyKino();
+                if (!applyKino()) return;
                 kinoActive = true;
+                try { if (!document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(function() {}); } catch(_) {}
                 kinoBtn.textContent = '⬛ Verlassen';
             }
         };
@@ -1710,11 +1720,36 @@
             } catch(_) { return null; }
         }
 
+        var kinoLayout = [];
+        var kinoScroll = null;
+        var kinoPlayer = null;
+        document.addEventListener('fullscreenchange', function() {
+            if (!document.fullscreenElement && kinoActive) {
+                kinoActive = false; unapplyKino(); kinoBtn.textContent = '⬜ Kino';
+            }
+            updateIntroButton();
+        });
         function applyKino() {
             var p = findPlayer();
-            if (!p) { log('applyKino: kein Player'); return; }
+            if (!p) { log('applyKino: kein Player'); return false; }
+            if (kinoPlayer && kinoPlayer !== p) unapplyKino();
+            kinoPlayer = p;
+            if (!kinoScroll) kinoScroll = { x:window.scrollX, y:window.scrollY };
+            for (var el = p.parentElement; el; el = el.parentElement) {
+                var root = el === document.body || el === document.documentElement;
+                var props = root ? ['overflow', 'overscroll-behavior'] : ['transform', 'filter', 'perspective', 'contain', 'will-change', 'overflow', 'z-index'];
+                if (!kinoLayout.some(function(entry) { return entry.el === el; })) {
+                    var values = {};
+                    props.forEach(function(prop) { values[prop] = [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]; });
+                    kinoLayout.push({ el:el, values:values });
+                }
+                props.forEach(function(prop) {
+                    var value = prop === 'overflow' ? (root ? 'hidden' : 'visible') : prop === 'z-index' ? 'auto' : 'none';
+                    el.style.setProperty(prop, value, 'important');
+                });
+            }
             if (!savedStyles.size) {
-                ['position','top','left','width','height','zIndex','border'].forEach(function(prop) {
+                ['position','top','left','width','height','zIndex','border','maxWidth','maxHeight','margin'].forEach(function(prop) {
                     savedStyles.set(prop, p.style[prop] || '');
                 });
             }
@@ -1723,22 +1758,33 @@
             p.style.left = '0';
             p.style.width = '100vw';
             p.style.height = '100vh';
+            p.style.height = '100dvh';
+            p.style.maxWidth = 'none'; p.style.maxHeight = 'none'; p.style.margin = '0';
             p.style.zIndex = '99999';
             p.style.border = 'none';
             hidePageChrome();
             updateIntroButton();
-            log('Kino an');
+            return true;
         }
 
         function unapplyKino() {
-            var p = findPlayer();
+            var p = kinoPlayer;
             if (p && savedStyles.size) {
                 savedStyles.forEach(function(val, prop) {
                     p.style[prop] = val || '';
                 });
             }
             savedStyles.clear();
+            kinoLayout.forEach(function(entry) {
+                Object.keys(entry.values).forEach(function(prop) {
+                    var value = entry.values[prop];
+                    if (value[0]) entry.el.style.setProperty(prop, value[0], value[1]);
+                    else entry.el.style.removeProperty(prop);
+                });
+            });
+            kinoLayout = []; kinoPlayer = null;
             showPageChrome();
+            if (kinoScroll) { window.scrollTo(kinoScroll.x, kinoScroll.y); kinoScroll = null; }
             updateIntroButton();
             log('Kino aus');
         }
