@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         mflix
 // @namespace    http://mflix
-// @version      3.7
+// @version      3.8
 // @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown, Favoriten & Warteschlange für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
@@ -19,6 +19,7 @@
 // ==/UserScript==
 
 // ── Changelog ─────────────────────────────────────────────────────────────
+// 3.8  Bestätigte Skips, Player-Vollbild, Ruhemodus und manuelle Marken.
 // 3.7  Zusammenfassung separat überspringen; Vollbild und Scrollsperre.
 // 3.6  Pause bleibt Pause: Tauscht der Player das <video>-Element aus
 //      (Qualität, Werbung), startet mflix die Wiedergabe nicht mehr von
@@ -412,6 +413,16 @@
         }
 
         // ═══ COMMUNITY-INTRO (THEINTRODB) ══════════════════════
+        var pendingSkip = null;
+        var skipSerial = 0;
+        var manualRows = [];
+        function manualKey() {
+            var cur = getCurrent();
+            return cur ? 'mf-segments-' + getSlug() + '-' + cur.s + '-' + cur.e : '';
+        }
+        function manualSegments() {
+            try { return JSON.parse(localStorage.getItem(manualKey())) || {}; } catch(_) { return {}; }
+        }
         var introState = null;
         var introGeneration = 0;
         var imdbPromises = {};
@@ -444,9 +455,11 @@
             }, []);
         }
         function currentIntro() {
-            if (!introDbEnabled || !introState || navigationPending || ended || pendingResume !== null) return null;
-            for (var i = 0; i < introState.parts.length; i++) {
-                var part = introState.parts[i];
+            if (!introState || navigationPending || ended || pendingResume !== null) return null;
+            var manual = manualSegments();
+            var parts = parseIntro(manual).concat(introDbEnabled ? introState.parts.filter(function(part) { return !manual[part.type]; }) : []);
+            for (var i = 0; i < parts.length; i++) {
+                var part = parts[i];
                 if (vPos >= part.start && vPos < part.end - 1 && (!vLen || part.end <= vLen)) return part;
             }
             return null;
@@ -454,11 +467,15 @@
         function updateIntroButton() {
             introBtn.style.display = 'none';
             var part = currentIntro();
+            sendToPlayer('segment$' + (part ? part.start + '$' + part.end + '$' + part.type : ''));
+            introBtn.disabled = !!pendingSkip;
             if (!part) return;
             introBtn.textContent = part.type === 'recap' ? '⏭ Zusammenfassung überspringen' : '⏭ Intro überspringen';
+            if (pendingSkip) introBtn.textContent = '⏳ Wird übersprungen…';
             try {
                 var player = findPlayer();
                 if (!player) return;
+                if (document.fullscreenElement && document.fullscreenElement !== document.documentElement) return;
                 var rect = player.getBoundingClientRect();
                 var left = Math.max(0, rect.left), right = Math.min(window.innerWidth, rect.right);
                 var top = Math.max(0, rect.top), bottom = Math.min(window.innerHeight, rect.bottom);
@@ -470,11 +487,21 @@
         }
         function skipIntro() {
             var part = currentIntro();
-            if (!part || introBtn.style.display === 'none') return;
-            vPos = Math.min(vLen || Infinity, part.end + 0.05);
-            introBtn.style.display = 'none';
-            sendToPlayer('seek$' + vPos);
-            log('Community-Intro übersprungen bis ' + (part.end + 0.3) + 's');
+            if (!part || pendingSkip) return;
+            var request = { id:++skipSerial, end:part.end, tries:0, generation:introGeneration };
+            pendingSkip = request;
+            function attempt() {
+                if (pendingSkip !== request || request.generation !== introGeneration) return;
+                request.tries++;
+                sendToPlayer('skipseek$' + request.id + '$' + Math.min(vLen || Infinity, request.end + 0.05));
+                updateIntroButton();
+                setTimeout(function() {
+                    if (pendingSkip !== request) return;
+                    if (request.tries < 2) attempt();
+                    else { pendingSkip = null; updateIntroButton(); log('Skip nicht bestätigt – erneut versuchen.'); }
+                }, 1800);
+            }
+            attempt();
         }
         introBtn.onclick = skipIntro;
         window.addEventListener('resize', updateIntroButton);
@@ -537,7 +564,9 @@
         }
         function resetIntro() {
             introGeneration++;
+            pendingSkip = null;
             introBtn.style.display = 'none';
+            refreshManualRows();
             var cur = getCurrent(), slug = getSlug();
             introState = cur && slug ? { slug:slug, key:cur.s + '-' + cur.e, s:cur.s, e:cur.e,
                 parts:[], skipped:false, started:false } : null;
@@ -900,6 +929,54 @@
                 var c = getCuts(); c.outro = v; saveCuts(c); pushCuts(); recalcTimer();
             });
         })();
+        function refreshManualRows() {
+            var data = manualSegments();
+            manualRows.forEach(function(row) {
+                var part = data[row.type] && data[row.type][0];
+                row.start.value = part ? (part.start_ms || 0) / 1000 : '';
+                row.end.value = part ? part.end_ms / 1000 : '';
+            });
+        }
+        var manualTitle = document.createElement('p');
+        manualTitle.textContent = 'Eigene Marken für diese Folge (Sekunden). Überschreiben Community-Daten.';
+        settingsPanel.appendChild(manualTitle);
+        ['recap', 'intro'].forEach(function(type) {
+            var row = document.createElement('div');
+            row.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;align-items:center';
+            var label = document.createElement('span');
+            label.textContent = type === 'recap' ? 'Zusammenfassung' : 'Intro';
+            row.appendChild(label);
+            var fields = [];
+            ['Start', 'Ende'].forEach(function(name) {
+                var input = document.createElement('input');
+                input.type = 'number'; input.min = '0'; input.step = '0.1'; input.placeholder = name;
+                input.setAttribute('aria-label', label.textContent + ' ' + name + ' in Sekunden');
+                input.style.cssText = 'width:68px;color:#fff;background:#222;border:1px solid #777;padding:6px';
+                row.appendChild(input); fields.push(input);
+                var mark = document.createElement('button'); mark.textContent = name + ' jetzt';
+                mark.onclick = function() { input.value = Math.round(vPos * 10) / 10; };
+                row.appendChild(mark);
+            });
+            var save = document.createElement('button'); save.textContent = 'Speichern';
+            var status = document.createElement('span'); status.setAttribute('role', 'status');
+            save.onclick = function() {
+                var start = Number(fields[0].value), end = Number(fields[1].value);
+                if (!fields[0].value || !fields[1].value || !isFinite(start) || !isFinite(end) || start < 0 || end <= start || (vLen && end > vLen)) {
+                    status.textContent = 'Gültigen Start und ein späteres Ende eintragen.'; return;
+                }
+                try {
+                    var data = manualSegments(); data[type] = [{ start_ms:start * 1000, end_ms:end * 1000 }];
+                    localStorage.setItem(manualKey(), JSON.stringify(data)); status.textContent = 'Gespeichert'; updateIntroButton();
+                } catch(_) { status.textContent = 'Speichern fehlgeschlagen'; }
+            };
+            var remove = document.createElement('button'); remove.textContent = 'Zurücksetzen';
+            remove.onclick = function() {
+                try { var data = manualSegments(); delete data[type]; localStorage.setItem(manualKey(), JSON.stringify(data)); refreshManualRows(); updateIntroButton(); status.textContent = 'Community-Daten aktiv'; } catch(_) { status.textContent = 'Zurücksetzen fehlgeschlagen'; }
+            };
+            row.appendChild(save); row.appendChild(remove); row.appendChild(status); settingsPanel.appendChild(row);
+            manualRows.push({ type:type, start:fields[0], end:fields[1] });
+        });
+        refreshManualRows();
         document.body.appendChild(settingsPanel);
 
         gear.onclick = function() {
@@ -1635,14 +1712,18 @@
                 for (var i = 0; i < els.length; i++) {
                     if (els[i].style.display !== 'none' && !els[i].contains(findPlayer())) {
                         if (!kinoHidden.some(function(entry) { return entry.el === els[i]; }))
-                            kinoHidden.push({ el: els[i], display: els[i].style.display });
-                        els[i].style.display = 'none';
+                            kinoHidden.push({ el: els[i], display: els[i].style.getPropertyValue('display'), priority:els[i].style.getPropertyPriority('display') });
+                        els[i].style.setProperty('display', 'none', 'important');
                     }
                 }
             } catch(_) {}
         }
         function showPageChrome() {
-            for (var i = 0; i < kinoHidden.length; i++) kinoHidden[i].el.style.display = kinoHidden[i].display;
+            for (var i = 0; i < kinoHidden.length; i++) {
+                var entry = kinoHidden[i];
+                if (entry.display) entry.el.style.setProperty('display', entry.display, entry.priority);
+                else entry.el.style.removeProperty('display');
+            }
             kinoHidden = [];
         }
 
@@ -1672,6 +1753,7 @@
             if ((e.key === 'i' || e.key === 'I') && introBtn.style.display !== 'none') {
                 e.preventDefault(); skipIntro(); return;
             }
+            if (e.key === 'Escape' && kinoActive && !document.fullscreenElement) { kinoBtn.click(); return; }
             if (e.key === 'f' || e.key === 'F') {
                 e.preventDefault();
                 kinoBtn.click();
@@ -1748,20 +1830,12 @@
                     el.style.setProperty(prop, value, 'important');
                 });
             }
-            if (!savedStyles.size) {
-                ['position','top','left','width','height','zIndex','border','maxWidth','maxHeight','margin'].forEach(function(prop) {
-                    savedStyles.set(prop, p.style[prop] || '');
-                });
-            }
-            p.style.position = 'fixed';
-            p.style.top = '0';
-            p.style.left = '0';
-            p.style.width = '100vw';
-            p.style.height = '100vh';
-            p.style.height = '100dvh';
-            p.style.maxWidth = 'none'; p.style.maxHeight = 'none'; p.style.margin = '0';
-            p.style.zIndex = '99999';
-            p.style.border = 'none';
+            if (!savedStyles.size) savedStyles.set('cssText', p.style.cssText);
+            var playerStyles = { position:'fixed', top:'0', left:'0', right:'auto', bottom:'auto',
+                width:'100vw', height:window.CSS && CSS.supports('height', '100dvh') ? '100dvh' : '100vh',
+                'max-width':'none', 'max-height':'none', 'min-width':'0', 'min-height':'0',
+                margin:'0', 'box-sizing':'border-box', 'z-index':'99999', border:'none' };
+            Object.keys(playerStyles).forEach(function(prop) { p.style.setProperty(prop, playerStyles[prop], 'important'); });
             hidePageChrome();
             updateIntroButton();
             return true;
@@ -1770,9 +1844,7 @@
         function unapplyKino() {
             var p = kinoPlayer;
             if (p && savedStyles.size) {
-                savedStyles.forEach(function(val, prop) {
-                    p.style[prop] = val || '';
-                });
+                p.style.cssText = savedStyles.values().next().value;
             }
             savedStyles.clear();
             kinoLayout.forEach(function(entry) {
@@ -1784,6 +1856,8 @@
             });
             kinoLayout = []; kinoPlayer = null;
             showPageChrome();
+            wakeControls();
+            sendToPlayer('idle$0');
             if (kinoScroll) { window.scrollTo(kinoScroll.x, kinoScroll.y); kinoScroll = null; }
             updateIntroButton();
             log('Kino aus');
@@ -1792,6 +1866,25 @@
         setInterval(function() { if (kinoActive) applyKino(); }, 2000);
 
         if (kinoAuto) setTimeout(function() { kinoBtn.click(); }, 1500);
+
+        var controlsLastActive = Date.now();
+        function wakeControls() {
+            controlsLastActive = Date.now();
+            document.documentElement.classList.remove('mf-idle');
+        }
+        ['pointermove', 'pointerdown', 'keydown', 'focusin'].forEach(function(name) {
+            document.addEventListener(name, wakeControls, { passive:true });
+        });
+        var uiStyle = document.createElement('style');
+        uiStyle.textContent = '\n.mf-idle #mf-toolbar,.mf-idle #mf-logo{opacity:0!important;pointer-events:none!important} .mf-idle{cursor:none!important} #mf-toolbar{max-width:calc(100vw - 20px);flex-wrap:wrap;justify-content:flex-end} #mf-intro-skip{max-width:calc(100vw - 32px)} #mf-settings{max-width:calc(100vw - 24px);max-height:calc(100dvh - 76px);overflow-y:auto;box-sizing:border-box}';
+        document.head.appendChild(uiStyle);
+        setInterval(function() {
+            var panelOpen = [settingsPanel, listPanel, sleepPop].some(function(el) { return el && el.style.display !== 'none'; });
+            var focused = toolbar.contains(document.activeElement) || toolbar.matches(':hover');
+            var idle = kinoActive && !playbackPaused && !panelOpen && !focused && Date.now() - controlsLastActive > 3000;
+            document.documentElement.classList.toggle('mf-idle', idle);
+            sendToPlayer('idle$' + (idle ? '1' : '0'));
+        }, 500);
 
         // ═══ MESSAGE HANDLER ══════════════════════════════════
         function resetPlayback() {
@@ -1891,7 +1984,13 @@
                     else if (!cdRunning) startTimer(vLen ? vLen - vPos - getCuts().outro : null);
                 }
             }
+            if (a[1] === 'activity') wakeControls();
+            if (a[1] === 'skipack' && pendingSkip && Number(a[2]) === pendingSkip.id) {
+                var actual = Number(a[3]);
+                if (isFinite(actual) && actual >= pendingSkip.end - 0.1) { vPos = actual; pendingSkip = null; updateIntroButton(); }
+            }
             if (a[1] === 'introskip') { skipIntro(); }
+            if (a[1] === 'kinoexit' && kinoActive && !document.fullscreenElement) kinoBtn.click();
             if (a[1] === 'kinotoggle') { try { kinoBtn.click(); } catch(_) {} }
         });
 
@@ -2075,6 +2174,7 @@
             cdBar.style.display = 'none';
             hideResume();
             introGeneration++;
+            pendingSkip = null;
             introBtn.style.display = 'none';
             sendToPlayer('sleep');
             loadPlayer(url);
@@ -2160,8 +2260,66 @@
                 'if(e.key==="ArrowRight"){stop();var v3=getV();if(v3){try{v3.currentTime=Math.max(0,v3.currentTime+10);}catch(_){}}return;}',
                 'if(e.key==="m"||e.key==="M"){stop();var v4=getV();if(v4){try{v4.muted=!v4.muted;}catch(_){}}return;}',
                 'if(e.key==="i"||e.key==="I"){stop();send("introskip");return;}',
+                'if(e.key==="Escape"&&!document.fullscreenElement){send("kinoexit");return;}',
                 'if(e.key==="f"||e.key==="F"){stop();send("kinotoggle");return;}',
             '},true);',
+            "(function frameUI() {\n",
+            "    var segment = null, skip = null, button = null, lastActivity = 0, idleStyle = null, parentIdle = false;\n",
+            "    function activity() {\n",
+            "        if (Date.now() - lastActivity > 250) { send('activity'); lastActivity = Date.now(); }\n",
+            "        document.documentElement.classList.remove('mf-frame-idle');\n",
+            "    }\n",
+            "    ['pointermove','pointerdown','keydown'].forEach(function(name) { document.addEventListener(name, activity, { passive:true }); });\n",
+            "    function update() {\n",
+            "        var v = getV(), fs = document.fullscreenElement;\n",
+            "        if (!active || !v) return;\n",
+            "        if (!idleStyle) {\n",
+            "            idleStyle = document.createElement('style');\n",
+            "            idleStyle.textContent = '.mf-frame-idle,.mf-frame-idle *{cursor:none!important}';\n",
+            "            document.head.appendChild(idleStyle);\n",
+            "        }\n",
+            "        document.documentElement.classList.toggle('mf-frame-idle', !v.paused && (parentIdle || (!!fs && Date.now() - lastActivity > 3000)));\n",
+            "        if (skip && Math.abs(v.currentTime - skip.target) < 1) { send('skipack$' + skip.id + '$' + v.currentTime); skip = null; }\n",
+            "        if (!button) {\n",
+            "            button = document.createElement('button');\n",
+            "            button.style.cssText = 'position:fixed;left:max(16px,env(safe-area-inset-left));bottom:max(100px,env(safe-area-inset-bottom));z-index:2147483647;min-height:44px;max-width:calc(100vw - 32px);padding:12px 18px;background:#181818e8;color:white;border:1px solid #aaa;border-radius:5px;font:14px Arial;cursor:pointer';\n",
+            "            button.onclick = function(e) { e.preventDefault(); e.stopPropagation(); send('introskip'); };\n",
+            "        }\n",
+            "        var host = fs && fs.tagName !== 'VIDEO' && fs.tagName !== 'IFRAME' ? fs : document.body;\n",
+            "        if (button.parentNode !== host) host.appendChild(button);\n",
+            "        button.style.display = fs && segment && v.currentTime >= segment.start && v.currentTime < segment.end - 1 ? 'block' : 'none';\n",
+            "        button.disabled = !!skip;\n",
+            "        button.textContent = skip ? '⏳ Wird übersprungen…' : segment && segment.type === 'recap' ? '⏭ Zusammenfassung überspringen' : '⏭ Intro überspringen';\n",
+            "    }\n",
+            "    window.addEventListener('message', function(e) {\n",
+            "        if (e.source !== window.top || typeof e.data !== 'string') return;\n",
+            "        var a = e.data.split('$'); if (a[0] !== P || !active) return;\n",
+            "        if (a[1] === 'idle') parentIdle = a[2] === '1';\n",
+            "        if (a[1] === 'segment') {\n",
+            "            var start = Number(a[2]), end = Number(a[3]);\n",
+            "            segment = a[2] && isFinite(start) && isFinite(end) && end > start ? { start:start, end:end, type:a[4] } : null;\n",
+            "        }\n",
+            "        if (a[1] === 'skipseek') {\n",
+            "            var v = getV(), target = Number(a[3]);\n",
+            "            if (v && isFinite(target) && target >= 0 && (!isFinite(v.duration) || target <= v.duration)) {\n",
+            "                skip = { id:a[2], target:target };\n",
+            "                try { v.currentTime = target; } catch(_) { skip = null; }\n",
+            "                setTimeout(function() { skip = null; update(); }, 1600);\n",
+            "            }\n",
+            "        }\n",
+            "        update();\n",
+            "    });\n",
+            "    var nativeFullscreen = HTMLVideoElement.prototype.requestFullscreen;\n",
+            "    if (nativeFullscreen) {\n",
+            "        HTMLVideoElement.prototype.requestFullscreen = function(options) {\n",
+            "            if (!active) return nativeFullscreen.call(this, options);\n",
+            "            var host = this.closest('.jwplayer, .video-js, .plyr') || this.parentElement;\n",
+            "            return host && host.requestFullscreen ? host.requestFullscreen(options) : nativeFullscreen.call(this, options);\n",
+            "        };\n",
+            "    }\n",
+            "    document.addEventListener('fullscreenchange', update);\n",
+            "    setInterval(update, 250);\n",
+            "})();",
             'var lastDur=0;',
             'function getV(){try{return document.querySelector("video");}catch(_){return null;}}',
             'function sendDur(){var v=getV();if(v&&v.duration&&isFinite(v.duration)&&Math.abs(v.duration-lastDur)>0.5){lastDur=v.duration;send("dur$"+v.duration);}}',

@@ -121,3 +121,13 @@ No automated tests exist. Verification is manual: install in a userscript manage
 
 - Remote: `https://github.com/marctrix13/marcflix.git`, branch `master`.
 - The `.crush/` directory is Crush's internal state (database, logs), not project source — ignore it in any tooling.
+
+## Verbesserungen 3.8
+
+- Intro und Recap werden getrennt behandelt. `mf-segments-<slug>-<s>-<e>` speichert manuelle Start-/Endmarken pro Folge; sie haben je Abschnitt Vorrang vor Community-Daten und funktionieren auch bei ausgeschaltetem Community-Lookup.
+- `skipseek$<id>$<ziel>` wird mit `skipack$<id>$<position>` bestätigt. Ohne Bestätigung folgt nach 1,8 Sekunden ein weiterer Versuch; nach dem zweiten Fehlversuch wird der Button wieder freigegeben. Folgenwechsel verwerfen ausstehende Skips.
+- `segment$<start>$<end>$<typ>` spiegelt den aktiven Abschnitt in den Frame. Dort erscheint ein eigener Button im Player-Vollbild. Standardmäßige Video-requestFullscreen-Aufrufe verwenden bei aktivem Script den Playercontainer; native Plattform-Videomodi können weiterhin keine HTML-Overlays darstellen.
+- Toolbar und Logo verschwinden im Kino nach drei Sekunden Inaktivität, sofern kein Menü offen ist und weder Fokus noch Maus auf der Toolbar liegen. `activity` und `idle` synchronisieren Mausbewegungen und den Mauszeiger zwischen Frame und Hauptseite.
+- Kino sichert die komplette Inline-Style-Deklaration des Iframes sowie Werte und Prioritäten geänderter Vorfahren-Eigenschaften. Scrollposition wird wiederhergestellt. Escape beendet auch den Kino-Fallback ohne Browser-Vollbild.
+- Touch-Optimierungen sind auf Nutzerwunsch ausschließlich in TODO.md vorgemerkt.
+- Geprüft mit temporären Node-VM-Simulationen: Frame-Syntax, Bestätigungen und verweigerte Skips, ungültige Zielpositionen, Nachrichtenquelle, Vollbildcontainer, Segmentgrenzen und wiederholter Kino-Einstieg mit vollständiger Style-/Prioritäts-/Scroll-Wiederherstellung. Ein realer Browser-/Hoster-Test bleibt erforderlich.
