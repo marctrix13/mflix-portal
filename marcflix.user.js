@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         mflix
 // @namespace    http://mflix
-// @version      3.9
+// @version      3.10
 // @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown, Favoriten & Warteschlange für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
@@ -19,6 +19,9 @@
 // ==/UserScript==
 
 // ── Changelog ─────────────────────────────────────────────────────────────
+// 3.10 Vollbild als separater Knopf in der Toolbar; Kino-Modus ruft kein
+//      Vollbild mehr auf, sondern lässt nur den Player die Browserbreite
+//      einnehmen. Escape beendet Kino und Vollbild.
 // 3.9  Permanente Timer-Anzeige unten links entfernt.
 // 3.8  Bestätigte Skips, Player-Vollbild, Ruhemodus und manuelle Marken.
 // 3.7  Zusammenfassung separat überspringen; Vollbild und Scrollsperre.
@@ -157,6 +160,21 @@
         var kinoBtn = makeToolBtn('⬜ Kino');
         var skipBtn = makeToolBtn('⏭ Skip');
         var gear = makeToolBtn('⚙');
+
+        // ═══ VOLLBILD ══════════════════════════════════════════════
+        var fsBtn = makeToolBtn('⤢ Vollbild');
+        function updateFsBtn() {
+            fsBtn.textContent = document.fullscreenElement ? '⤢ Vollbild verlassen' : '⤢ Vollbild';
+        }
+        fsBtn.onclick = function() {
+            if (document.fullscreenElement) {
+                if (document.exitFullscreen) document.exitFullscreen().catch(function() {});
+            } else {
+                var target = document.documentElement;
+                try { if (target && target.requestFullscreen) target.requestFullscreen().catch(function() {}); } catch(_) {}
+            }
+        };
+        document.addEventListener('fullscreenchange', updateFsBtn);
 
         // ═══ SLEEP TIMER ══════════════════════════════════════
         var sleepEnd = null;
@@ -972,6 +990,7 @@
         // ═══ EPISODEN-LISTE (Dropdown) ═════════════════════════
         var listBtn = makeToolBtn('📺 Folgen');
         toolbar.insertBefore(listBtn, kinoBtn);
+        toolbar.insertBefore(fsBtn, kinoBtn);
         logo.onclick = function() { listBtn.click(); };
 
         var favBtn = makeToolBtn('★ Favoriten');
@@ -1716,12 +1735,10 @@
             if (kinoActive) {
                 kinoActive = false;
                 unapplyKino();
-                if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function() {});
                 kinoBtn.textContent = '⬜ Kino';
             } else {
                 if (!applyKino()) return;
                 kinoActive = true;
-                try { if (!document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(function() {}); } catch(_) {}
                 kinoBtn.textContent = '⬛ Verlassen';
             }
         };
