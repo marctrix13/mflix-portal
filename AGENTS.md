@@ -77,7 +77,7 @@ All state is stored directly in `localStorage` (the script declares `@grant none
 | `mf-fav-<slug>` | JSON `{ "<s>-<e>": 1 }` | per-series episode favorites |
 | `mf-queue-<slug>` | JSON `[ "<s>-<e>", ... ]` | per-series play queue (FIFO) |
 | `mf-slug-titles` | JSON `{ "<slug>": { title, base, last:{s,e}, at, hide } }` | Portal: Titel, Serienpfad, zuletzt geöffnete Folge |
-| `mf-cover-<slug>` | URL-String | Portal: gecachtes Cover |
+| `mf-cover2-<slug>` | URL-String | Portal: gecachtes Cover |
 
 The `slug` is the series part of the URL (`/serie/<slug>/`).
 
@@ -133,8 +133,8 @@ No automated tests exist. Verification is manual: install in a userscript manage
 - **Datenquellen:** `mf-slug-titles` = `{ slug: { title, base, last:{s,e}, at, hide } }`. `base` ist der Serienpfad (`/serie/<slug>` oder `/anime/stream/<slug>`), `last`/`at` setzt nur der Besuch einer Episodenseite (`touch()`, auch nach jedem Folgenwechsel via `window.__mflixTouch`). Slugs werden **roh** (nicht dekodiert) verwendet, damit sie zu `getSlug()` und den `mf-pos-`/`mf-fav-`-Keys passen.
 - **Weiter schauen:** je Serie die letzte geöffnete Folge. Unfertig mit Position → Resume mit Fortschrittsbalken; in `mf-watched-<slug>` → „Nächste Folge" (Klick prüft per `fetch` Folge+1, dann Staffel+1/Folge 1, sonst Serienseite); sonst Folge von vorn. ✕ setzt `hide`, der nächste Besuch einer Folge hebt es auf.
 - **Favoriten:** alle Slugs mit `mf-fav-<slug>`, auch ohne Resume-Eintrag.
-- **Suche:** live mit 450 ms Verzögerung (ab 2 Zeichen), `fetch(origin + '/?s=' + q)`, `DOMParser`; nur Links auf `/serie/<slug>` bzw. `/anime/stream/<slug>`, je Serie einmal, Titel aus Überschrift/`title`/Bild-`alt`/Linktext, Cover aus dem Treffer-Bild. Veraltete Antworten verwirft ein Zähler (`searchSeq`). Bei Fehler/ohne Treffer: Button „Suche auf der Seite öffnen". **Die Suchseite der Hoster ist ungeprüft** — ändert sich ihr Aufbau, ist `parseResults()` die Stelle.
-- **Cover:** `coverFor` lädt lazy (max. 3 parallel) `og:image` der Serienbasisseite (nur bei HTTP-OK), Treffer in `mf-cover-<slug>`, Fehlschläge nur pro Tab-Sitzung (`sessionStorage`). Ohne Cover: Farbverlauf (Hash des Slugs) mit Anfangsbuchstabe.
+- **Suche:** live mit 450 ms Verzögerung (ab 2 Zeichen), `GET /api/search/suggest?term=…` → JSON `{ shows:[{name,url}] }` (serienstream, geprüft); Rückfall `/suche?term=…` per `DOMParser` (nur Links auf `/serie/<slug>` bzw. `/anime/stream/<slug>`, je Serie einmal, Titel aus Überschrift/`title`/Bild-`alt`/Linktext, Cover aus dem Treffer-Bild. Veraltete Antworten verwirft ein Zähler (`searchSeq`). Bei Fehler/ohne Treffer: Button „Suche auf der Seite öffnen". `/?s=` ist **keine** Suche (liefert die Startseite).
+- **Cover:** `coverFor` lädt lazy (max. 3 parallel) das Poster `/media/images/channel/desktop/<name>` (Name per Regex aus der Serienseite; `og:image` ist nur das Backdrop und Fallback), Treffer in `mf-cover2-<slug>`, Fehlschläge nur pro Tab-Sitzung (`sessionStorage`). Ohne Cover: Farbverlauf (Hash des Slugs) mit Anfangsbuchstabe.
 
 ## Verbesserungen 3.11
 

@@ -19,7 +19,8 @@
 // ==/UserScript==
 
 // ── Changelog ─────────────────────────────────────────────────────────────
-// 3.15 Portal überarbeitet: öffnet automatisch nur noch auf der Startseite
+// 3.15 Suche über /api/search/suggest (JSON), Cover = Poster aus /media/images/channel/…
+//      (og:image war nur das Querformat-Hintergrundbild). Portal überarbeitet: öffnet automatisch nur noch auf der Startseite
 //      (nicht auf jeder Serien-/Staffelseite). „Weiter schauen“ zeigt die
 //      zuletzt geöffnete Folge je Serie – mit Fortschrittsbalken, bei fertig
 //      gesehener Folge die nächste –, Einträge sind per ✕ entfernbar.
@@ -121,7 +122,7 @@
         window.__mflixPortal = true;
 
         var STSLUG = 'mf-slug-titles';
-        var COVER_KEY = 'mf-cover-';
+        var COVER_KEY = 'mf-cover2-';
         var isEpisodePage = /\/staffel-\d+\/episode-\d+/.test(location.pathname);
 
         // ── Speicher ─────────────────────────────────────────────
@@ -282,6 +283,10 @@
                 fetch(location.origin + cands[i], { credentials: 'include' })
                     .then(function(r) { if (!r.ok) throw new Error('http'); return r.text(); })
                     .then(function(html) {
+                        // Poster (2:3) liegt unter /media/images/channel/…; og:image ist nur
+                        // das Querformat-Hintergrundbild und nicht auf jeder Seite vorhanden.
+                        var pm = html.match(/\/media\/images\/channel\/(?:mobile|tablet|desktop|thumb|2x-thumb)\/([\w.\-]+)/);
+                        if (pm) return absUrl('/media/images/channel/desktop/' + pm[1]);
                         var doc = new DOMParser().parseFromString(html, 'text/html');
                         var m = doc.querySelector('meta[property="og:image"]');
                         return m ? absUrl(m.getAttribute('content') || '') : '';
@@ -535,6 +540,25 @@
             });
             return order.map(function(s) { return by[s]; });
         }
+        // serienstream: /api/search/suggest?term=… → { shows:[{name,url}] }.
+        // Andere Hoster ohne diesen Endpoint fallen auf die HTML-Suche zurück.
+        function searchShows(q) {
+            return fetch(location.origin + '/api/search/suggest?term=' + encodeURIComponent(q), { credentials: 'include', headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' } })
+                .then(function(r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+                .then(function(j) {
+                    var out = [];
+                    ((j && j.shows) || []).forEach(function(x) {
+                        var p = parsePath(String(x.url || ''));
+                        if (p) out.push({ slug: p.slug, base: p.base, title: cleanTitle(x.name), cover: '' });
+                    });
+                    return out;
+                })
+                .catch(function() {
+                    return fetch(location.origin + '/suche?term=' + encodeURIComponent(q), { credentials: 'include' })
+                        .then(function(r) { if (!r.ok) throw new Error('http ' + r.status); return r.text(); })
+                        .then(parseResults);
+                });
+        }
         function doSearch() {
             clearTimeout(searchTimer);
             var q = input.value.trim();
@@ -544,12 +568,10 @@
             results.header.textContent = 'Suchergebnisse für „' + q + '“';
             results.grid.innerHTML = '';
             results.grid.appendChild(hint('Suche läuft…'));
-            var url = location.origin + '/?s=' + encodeURIComponent(q);
-            fetch(url, { credentials: 'include' })
-                .then(function(r) { if (!r.ok) throw new Error('http ' + r.status); return r.text(); })
-                .then(function(html) {
+            var url = location.origin + '/suche?term=' + encodeURIComponent(q);
+            searchShows(q)
+                .then(function(found) {
                     if (seq !== searchSeq) return;
-                    var found = parseResults(html);
                     if (!found.length) { failBox('Keine Treffer.', url); return; }
                     results.grid.innerHTML = '';
                     found.slice(0, 40).forEach(function(r) {
