@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         mflix
 // @namespace    http://mflix
-// @version      3.10
+// @version      3.12
 // @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown, Favoriten & Warteschlange für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
@@ -19,6 +19,13 @@
 // ==/UserScript==
 
 // ── Changelog ─────────────────────────────────────────────────────────────
+// 3.12 Portal-Overlay: Taste P öffnet eine linke Leiste mit Serien-Suche
+//      (Seitensuche) und „Zuletzt geschaut“ (Resume-Einträge). Klick aufs
+//      mflix-Logo öffnet das Portal ebenfalls.
+// 3.11 Neue Einstellung „Intro, Outro & Zusammenfassung automatisch
+//      überspringen“: bei gesetztem Haken springt mflix ohne Klick über
+//      Intro, Credits (TheIntroDB) und Outro-Cut. Ohne Haken bleibt alles
+//      beim manuellen Button.
 // 3.10 Vollbild als separater Knopf in der Toolbar; Kino-Modus ruft kein
 //      Vollbild mehr auf, sondern lässt nur den Player die Browserbreite
 //      einnehmen. Escape beendet Kino und Vollbild.
@@ -75,13 +82,208 @@
     }
 
     if (window.self === window.top && isMain()) {
-        onReady(initMain);
+        onReady(function(){
+            initPortal();
+            if (/\/staffel-\d+\/episode-\d+/.test(location.pathname)) initMain();
+        });
         return;
     }
 
     if (window.self !== window.top) {
         onReady(initFrame);
         return;
+    }
+
+    // ═══ PORTAL (Serien-Suche & Zuletzt geschaut) ══════════════
+    // Overlay auf jeder unterstützten Serie-Seite; Taste M oder Klick aufs
+    // Logo öffnet/schließt. Suche nutzt die Seitensuche, "Zuletzt geschaut"
+    // liest die mf-pos-<slug>-Einträge aus localStorage.
+    function initPortal() {
+        if (window.__mflixPortal || document.getElementById('mf-portal')) return;
+        window.__mflixPortal = true;
+
+        var STBL = 'mf-last-slug', STSLUG = 'mf-slug-titles';
+
+        function slugTitle() {
+            try { return JSON.parse(localStorage.getItem(STSLUG)) || {}; } catch(_) { return {}; }
+        }
+        function remember(slug, title) {
+            if (!slug) return;
+            try {
+                var m = slugTitle();
+                m[slug] = { title: title || slug.replace(/-/g, ' '), at: Date.now() };
+                localStorage.setItem(STSLUG, JSON.stringify(m));
+            } catch(_) {}
+        }
+        // "Zuletzt geschaut": über alle mf-pos-<slug> den zuletzt gesehenen
+        // Eintrag je Serie ermitteln (anhand der Reihenfolge ist keine Zeit
+        // gespeichert, daher zuletzt geöffnete Serien über mf-slug-titles.at).
+        function lastWatched() {
+            var out = [], keys = [];
+            try {
+                for (var i = 0; i < localStorage.length; i++) {
+                    var k = localStorage.key(i);
+                    if (k && k.indexOf('mf-pos-') === 0) keys.push(k.slice(7));
+                }
+            } catch(_) {}
+            var titles = slugTitle();
+            keys.forEach(function(slug) {
+                var map, newest = null;
+                try { map = JSON.parse(localStorage.getItem('mf-pos-' + slug)) || {}; } catch(_) { map = {}; }
+                Object.keys(map).forEach(function(epk) {
+                    var v = map[epk] || {};
+                    var parts = epk.split('-');
+                    var s = +parts[0], e = +parts[1];
+                    var pct = v.d && v.t ? v.t / v.d : 0;
+                    // letzte unfertige Folge (nicht fast fertig) bevorzugen
+                    var cand = { s: s, e: e, t: v.t || 0, d: v.d || 0, pct: pct, slug: slug };
+                    if (!newest || s > newest.s || (s === newest.s && e > newest.e)) newest = cand;
+                });
+                if (newest) out.push(newest);
+            });
+            out.forEach(function(o) {
+                o.title = (titles[o.slug] && titles[o.slug].title) || o.slug.replace(/-/g, ' ');
+                o.at = (titles[o.slug] && titles[o.slug].at) || 0;
+            });
+            out.sort(function(a, b) { return b.at - a.at; });
+            return out;
+        }
+
+        function epUrl(slug, s, e) {
+            return location.origin + '/serie/' + slug + '/staffel-' + s + '/episode-' + e + '/';
+        }
+
+        // ── Panel ───────────────────────────────────────────────
+        var panel = document.createElement('div');
+        panel.id = 'mf-portal';
+        Object.assign(panel.style, {
+            position:'fixed', top:'0', left:'0', width:'420px', maxWidth:'100vw',
+            height:'100vh', zIndex:'100050', background:'#141414f5',
+            color:'#fff', fontFamily:'Arial,sans-serif', boxSizing:'border-box',
+            display:'none', flexDirection:'column', boxShadow:'4px 0 24px rgba(0,0,0,0.6)',
+            backdropFilter:'blur(6px)'
+        });
+        document.body.appendChild(panel);
+
+        var head = document.createElement('div');
+        Object.assign(head.style, { padding:'14px 16px 8px', display:'flex', alignItems:'center', gap:'8px' });
+        var brand = document.createElement('span');
+        brand.textContent = 'mflix';
+        Object.assign(brand.style, { fontFamily:'"Arial Black",Arial,sans-serif', fontWeight:'900', fontSize:'22px', color:'#e50914', letterSpacing:'-0.5px' });
+        var close = document.createElement('button');
+        close.textContent = '✕';
+        Object.assign(close.style, { marginLeft:'auto', background:'transparent', color:'#aaa', border:'none', fontSize:'20px', cursor:'pointer', lineHeight:'1' });
+        head.appendChild(brand); head.appendChild(close);
+        panel.appendChild(head);
+
+        var searchWrap = document.createElement('div');
+        Object.assign(searchWrap.style, { padding:'0 16px 12px', display:'flex', gap:'6px' });
+        var input = document.createElement('input');
+        input.type = 'text';
+        input.placeholder = 'Serie suchen…';
+        Object.assign(input.style, {
+            flex:'1', padding:'9px 12px', borderRadius:'6px', border:'1px solid #333',
+            background:'#000', color:'#fff', fontSize:'14px', outline:'none'
+        });
+        var searchBtn = document.createElement('button');
+        searchBtn.textContent = 'Suchen';
+        Object.assign(searchBtn.style, { padding:'9px 14px', background:'#e50914', color:'#fff', border:'none', borderRadius:'6px', cursor:'pointer', fontSize:'13px' });
+        searchWrap.appendChild(input); searchWrap.appendChild(searchBtn);
+        panel.appendChild(searchWrap);
+
+        function doSearch() {
+            var q = input.value.trim();
+            if (!q) return;
+            location.href = location.origin + '/?s=' + encodeURIComponent(q);
+        }
+        searchBtn.onclick = doSearch;
+        input.addEventListener('keydown', function(e) { if (e.key === 'Enter') doSearch(); });
+
+        var listHeader = document.createElement('div');
+        Object.assign(listHeader.style, { padding:'6px 16px 4px', fontSize:'13px', fontWeight:'700', color:'#bbb', letterSpacing:'0.5px', textTransform:'uppercase' });
+        listHeader.textContent = 'Zuletzt geschaut';
+        panel.appendChild(listHeader);
+
+        var list = document.createElement('div');
+        Object.assign(list.style, { flex:'1', overflowY:'auto', padding:'4px 8px 16px' });
+        panel.appendChild(list);
+
+        function fmtTime(sec) {
+            sec = Math.max(0, Math.round(sec || 0));
+            var m = Math.floor(sec / 60), s = sec % 60;
+            return m + ':' + (s < 10 ? '0' : '') + s;
+        }
+
+        function renderList() {
+            list.innerHTML = '';
+            var items = lastWatched();
+            if (!items.length) {
+                var empty = document.createElement('div');
+                empty.textContent = 'Noch nichts angesehen.';
+                Object.assign(empty.style, { padding:'20px 16px', color:'#777', fontSize:'13px' });
+                list.appendChild(empty);
+                return;
+            }
+            items.slice(0, 20).forEach(function(it) {
+                var row = document.createElement('a');
+                row.href = epUrl(it.slug, it.s, it.e);
+                Object.assign(row.style, {
+                    display:'block', padding:'10px 12px', borderRadius:'8px', textDecoration:'none',
+                    color:'#fff', marginBottom:'2px', borderBottom:'1px solid #242424'
+                });
+                row.onmouseenter = function() { row.style.background = '#242424'; };
+                row.onmouseleave = function() { row.style.background = 'transparent'; };
+                var title = document.createElement('div');
+                title.textContent = it.title;
+                Object.assign(title.style, { fontSize:'14px', fontWeight:'600', marginBottom:'3px' });
+                var sub = document.createElement('div');
+                sub.textContent = 'S' + it.s + 'E' + it.e + ' · bei ' + fmtTime(it.t);
+                Object.assign(sub.style, { fontSize:'12px', color:'#999', marginBottom:'5px' });
+                var bar = document.createElement('div');
+                Object.assign(bar.style, { height:'3px', background:'#333', borderRadius:'2px', overflow:'hidden' });
+                var fill = document.createElement('div');
+                Object.assign(fill.style, { height:'100%', width:Math.min(100, Math.round(it.pct * 100)) + '%', background:'#e50914' });
+                bar.appendChild(fill);
+                row.appendChild(title); row.appendChild(sub); row.appendChild(bar);
+                list.appendChild(row);
+            });
+        }
+
+        function open() {
+            renderList();
+            panel.style.display = 'flex';
+            setTimeout(function() { input.focus(); }, 30);
+        }
+        function closePanel() { panel.style.display = 'none'; }
+        function toggle() { panel.style.display === 'flex' ? closePanel() : open(); }
+
+        close.onclick = closePanel;
+
+        window.__mflixTogglePortal = toggle;
+
+        // Taste P (*ohne* Modifier, nicht in einem Eingabefeld) öffnet das Portal.
+        // Nur solange nicht das Setup-/Intro-Panel offen ist (dort tippt man).
+        document.addEventListener('keydown', function(e) {
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            var t = e.target;
+            if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) {
+                if (e.key === 'Escape' && panel.style.display === 'flex') { e.preventDefault(); closePanel(); }
+                return;
+            }
+            if (e.key === 'p' || e.key === 'P') {
+                e.preventDefault(); e.stopImmediatePropagation(); toggle();
+            } else if (e.key === 'Escape' && panel.style.display === 'flex') {
+                e.preventDefault(); closePanel();
+            }
+        }, true);
+
+        // Aktuelle Serie aus dem URL-Pfad für spätere Mal sehen, hier nur merken
+        // (Titel setzt initMain für Episodenseiten).
+        var sm = location.pathname.match(/\/serie\/([^/]+)/);
+        if (sm) {
+            var st = document.querySelector('h1, .series-title, [itemprop="name"]');
+            remember(decodeURIComponent(sm[1]), st ? st.textContent.trim() : null);
+        }
     }
 
     // ═══ MAIN ═════════════════════════════════════════════════
@@ -99,6 +301,7 @@
         var countdownSec = settings.countdownSec || 7;
         var kinoAuto = settings.kinoAuto || false;
         var introDbEnabled = settings.introDb !== false;
+        var autoSkipEnabled = settings.autoSkip === true;
         var kinoActive = false;
         var savedStyles = new Map();
         var timerData = null;
@@ -138,6 +341,7 @@
             cursor:'pointer', userSelect:'none', opacity:'0.4',
             transition:'opacity 0.3s ease', textShadow:'0 1px 4px rgba(0,0,0,0.6)'
         });
+        logo.onclick = function() { if (typeof window.__mflixTogglePortal === 'function') window.__mflixTogglePortal(); };
         logo.onmouseenter = function() { logo.style.opacity = '1'; };
         logo.onmouseleave = function() { logo.style.opacity = '0.4'; };
         document.body.appendChild(logo);
@@ -414,6 +618,8 @@
         // ═══ COMMUNITY-INTRO (THEINTRODB) ══════════════════════
         var pendingSkip = null;
         var skipSerial = 0;
+        var autoSkipPart = '';
+        var autoOutroDone = false;
         var manualRows = [];
         function manualKey() {
             var cur = getCurrent();
@@ -453,6 +659,20 @@
                 return result;
             }, []);
         }
+        // Credits (Outro) aus der TheIntroDB. Ein offenes Ende (null) heißt
+        // „bis zum Schluss“; beides liefert die Startposition in Sekunden.
+        function parseCredits(data) {
+            try {
+                if (!data || !Array.isArray(data.credits)) return null;
+                for (var i = 0; i < data.credits.length; i++) {
+                    var part = data.credits[i];
+                    if (!part || typeof part.start_ms !== 'number' || !isFinite(part.start_ms) || part.start_ms < 0) continue;
+                    if (part.end_ms == null) return part.start_ms / 1000;
+                    if (typeof part.end_ms === 'number' && isFinite(part.end_ms) && part.end_ms > part.start_ms) return part.start_ms / 1000;
+                }
+            } catch(_) {}
+            return null;
+        }
         function currentIntro() {
             if (!introState || navigationPending || ended || pendingResume !== null) return null;
             var manual = manualSegments();
@@ -484,10 +704,9 @@
                 introBtn.style.display = 'block';
             } catch(_) {}
         }
-        function skipIntro() {
-            var part = currentIntro();
-            if (!part || pendingSkip) return;
-            var request = { id:++skipSerial, end:part.end, tries:0, generation:introGeneration };
+        function requestSkip(end) {
+            if (pendingSkip || !isFinite(end)) return;
+            var request = { id:++skipSerial, end:end, tries:0, generation:introGeneration };
             pendingSkip = request;
             function attempt() {
                 if (pendingSkip !== request || request.generation !== introGeneration) return;
@@ -501,6 +720,39 @@
                 }, 1800);
             }
             attempt();
+        }
+        function skipIntro() {
+            var part = currentIntro();
+            if (!part) return;
+            requestSkip(part.end);
+        }
+        // ═══ AUTOMATISCHES ÜBERSPRINGEN ══════════════════════════
+        // Start des Outros: Credits aus der TheIntroDB (Ende offen) oder
+        // der manuelle Outro-Cut. null = kein Outro bekannt.
+        function outroStart() {
+            var cut = getCuts().outro;
+            var credits = introState && typeof introState.outro === 'number' && isFinite(introState.outro) ? introState.outro : null;
+            if (credits != null && cut > 0) return Math.min(credits, (vLen || credits) - cut);
+            if (credits != null) return credits;
+            if (cut > 0 && vLen) return Math.max(0, vLen - cut);
+            return null;
+        }
+        function autoSkipCheck() {
+            if (!autoSkipEnabled || pendingSkip || navigationPending || ended || pendingResume !== null) return;
+            var os = vLen && vPos > 0 ? outroStart() : null;
+            if (os != null && !autoOutroDone && vPos >= os - 0.25) {
+                autoOutroDone = true;
+                log('Outro automatisch übersprungen');
+                requestSkip(Math.max(0, vLen - 0.15));
+                return;
+            }
+            var part = currentIntro();
+            if (!part) { autoSkipPart = ''; return; }
+            var key = part.type + ':' + part.start + '-' + part.end;
+            if (autoSkipPart === key) return;
+            autoSkipPart = key;
+            log('Automatisch übersprungen:', part.type);
+            requestSkip(part.end);
         }
         introBtn.onclick = skipIntro;
         window.addEventListener('resize', updateIntroButton);
@@ -542,7 +794,7 @@
             try {
                 var cache = JSON.parse(localStorage.getItem('mf-introdb-' + slug));
                 if (!cache || typeof cache !== 'object' || Array.isArray(cache)) cache = {};
-                cache[key] = { at: Date.now(), intro: data.intro || [], recap: data.recap || [] };
+                cache[key] = { at: Date.now(), intro: data.intro || [], recap: data.recap || [], credits: data.credits || [] };
                 localStorage.setItem('mf-introdb-' + slug, JSON.stringify(cache));
             } catch(_) {}
         }
@@ -564,18 +816,27 @@
         function resetIntro() {
             introGeneration++;
             pendingSkip = null;
+            autoSkipPart = '';
+            autoOutroDone = false;
             introBtn.style.display = 'none';
             refreshManualRows();
             var cur = getCurrent(), slug = getSlug();
             introState = cur && slug ? { slug:slug, key:cur.s + '-' + cur.e, s:cur.s, e:cur.e,
-                parts:[], skipped:false, started:false } : null;
+                parts:[], outro:null, skipped:false, started:false } : null;
             loadIntro();
         }
         function loadIntro() {
             var state = introState, generation = introGeneration;
             if (!introDbEnabled || !state || state.started) return;
             var cached = readIntroCache(state.slug, state.key);
-            if (cached) { state.started = true; state.parts = parseIntro(cached); updateIntroButton(); return; }
+            if (cached) {
+                state.started = true;
+                state.parts = parseIntro(cached);
+                state.outro = parseCredits(cached);
+                updateIntroButton();
+                autoSkipCheck();
+                return;
+            }
             // Erst mit bekannter Dauer abfragen; pos-Ereignisse lösen keine Requests aus.
             if (!vLen) return;
             state.started = true;
@@ -597,7 +858,9 @@
             introRequests[requestKey].then(function(data) {
                 if (generation !== introGeneration || state !== introState) return;
                 state.parts = parseIntro(data);
+                state.outro = parseCredits(data);
                 updateIntroButton();
+                autoSkipCheck();
             });
         }
 
@@ -879,6 +1142,22 @@
                 var s = loadSet(); s.introDb = introDbEnabled; saveSet(s);
                 loadIntro();
                 updateIntroButton();
+            };
+
+            var autoRow = document.createElement('label');
+            Object.assign(autoRow.style, { marginTop:'8px', display:'flex', alignItems:'center', gap:'6px' });
+            var autoToggle = document.createElement('input');
+            autoToggle.type = 'checkbox';
+            autoToggle.checked = autoSkipEnabled;
+            autoRow.appendChild(autoToggle);
+            autoRow.appendChild(document.createTextNode('Intro, Outro & Zusammenfassung automatisch überspringen'));
+            settingsPanel.appendChild(autoRow);
+            autoToggle.onchange = function() {
+                autoSkipEnabled = autoToggle.checked;
+                var s = loadSet(); s.autoSkip = autoSkipEnabled; saveSet(s);
+                autoSkipPart = '';
+                autoSkipCheck();
+                log('Auto-Skip ' + (autoSkipEnabled ? 'an' : 'aus'));
             };
 
             var cutTitle = document.createElement('div');
@@ -1948,6 +2227,7 @@
                 var position = Number(a[2]);
                 if (!a[2] || !a[2].trim() || !isFinite(position) || position < 0) return;
                 vPos = position;
+                autoSkipCheck();
                 updateIntroButton();
                 recalcTimer();
                 var curP = getCurrent();
@@ -1985,7 +2265,7 @@
             if (a[1] === 'activity') wakeControls();
             if (a[1] === 'skipack' && pendingSkip && Number(a[2]) === pendingSkip.id) {
                 var actual = Number(a[3]);
-                if (isFinite(actual) && actual >= pendingSkip.end - 0.1) { vPos = actual; pendingSkip = null; updateIntroButton(); }
+                if (isFinite(actual) && actual >= pendingSkip.end - 0.1) { vPos = actual; pendingSkip = null; updateIntroButton(); autoSkipCheck(); }
             }
             if (a[1] === 'introskip') { skipIntro(); }
             if (a[1] === 'kinoexit' && kinoActive && !document.fullscreenElement) kinoBtn.click();

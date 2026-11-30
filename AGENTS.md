@@ -12,9 +12,10 @@ This repository contains a single-file userscript, **`marcflix.user.js`** (users
 - **Episode list dropdown**: all seasons/episodes of the current series, per-episode thumbnail, watch progress bar, checkmarks on watched episodes; seasons load lazily when clicked
 - **Resume (Weiterschauen)**: playback position per episode is stored and offered again ("Weiter bei 12:34?")
 - **Community-Intro (3.5)**: TheIntroDB v4 liefert Intro-Fenster; schwebender Skip-Button und Taste I, standardmäßig aktiviert. Manuelle Cuts bleiben unabhängig.
-- **Keyboard**: Space = play/pause, ←/→ = ±10 s, M = mute, F = Kino (works in the top window and inside the player iframe)
+- **Keyboard**: Space = play/pause, ←/→ = ±10 s, M = mute, F = Kino, P = Portal (works in the top window and inside the player iframe)
 - **Favorites**: per-series episode favorites (`☆`/`★` in the episode list) with a `★ Favoriten` toolbar button and list mode. Stored in `mf-fav-<slug>`.
 - **Queue**: per-series episode queue (`＋` in the episode list). Autoplay, skip, and the ended event play the first queued episode before falling back to the next episode. Stored in `mf-queue-<slug>`.
+- **Portal (3.12)**: Taste **P** oder Klick aufs mflix-Logo öffnet eine linke Leiste mit Serien-Suche (Seitensuche `/?s=…`) und „Zuletzt geschaut“ (Resume-Einträge). Läuft auf jeder unterstützten Seite, nicht nur auf Episodenseiten. Neuer Key `mf-slug-titles`.
 
 There is **no build system, no package manager, no test runner, and no linter**. The only source file is the userscript itself. The `@version` field is bumped manually.
 
@@ -32,11 +33,11 @@ There is nothing to build or test automatically. `git` is the only tooling.
 The entire script is one IIFE with `'use strict'`. It self-selects one of two roles at load time based on window context:
 
 ```js
-if (window.self === window.top && isMain()) { onReady(initMain); return; }
+if (window.self === window.top && isMain()) { onReady(initPortal); onReady(function(){ if (/\/staffel-\d+\/episode-\d+/.test(location.pathname)) initMain(); }); return; }
 if (window.self !== window.top)              { onReady(initFrame); return; }
 ```
 
-- **`initMain`** runs in the top window on a supported site **and only on episode pages** (`/staffel-\d+\/episode-\d+/`). It owns the toolbar, timer, countdown bar, settings UI, Kino mode, and episode navigation.
+- **`initPortal`** runs in the top window on every supported page and owns the portal overlay (search + last-watched). `initMain` additionally runs only on episode pages.
 - **`initFrame`** runs inside the video iframe (usually a VOE embed). It cannot interact with the page directly, so it builds a JS string and injects it via a `<script>` element (then removes it). That injected code hooks the `<video>` element and `jwplayer()` to report playback state back to the parent.
 
 The two sides communicate over `window.postMessage` using a `$`-delimited protocol keyed by `PREFIX = 'mf-v1'`:
@@ -68,13 +69,14 @@ All state is stored directly in `localStorage` (the script declares `@grant none
 
 | Key | Shape | Purpose |
 |---|---|---|
-| `mf-settings` | JSON `{ timerMin, countdownSec, kinoAuto, introDb }` (`introDb`: boolean, Standard an) | settings panel |
+| `mf-settings` | JSON `{ timerMin, countdownSec, kinoAuto, introDb, autoSkip }` (`introDb`: boolean, Standard an; `autoSkip`: boolean, Standard aus) | settings panel |
 | `mf-sleep-end` | epoch ms timestamp | sleep timer, survives reload |
 | `mf-introdb-<slug>` | JSON `{ "<s>-<e>": { at: epochMs, intro: [{ start_ms, end_ms }] } }` | TheIntroDB-Cache, TTL 30 Tage |
 | `mf-cuts-<slug>` | JSON `{ intro, outro }` | per-series intro/outro (seconds) |
 | `mf-pos-<slug>` | JSON `{ "<s>-<e>": { t: sec, d: sec } }` | resume positions (Weiterschauen) |
 | `mf-fav-<slug>` | JSON `{ "<s>-<e>": 1 }` | per-series episode favorites |
 | `mf-queue-<slug>` | JSON `[ "<s>-<e>", ... ]` | per-series play queue (FIFO) |
+| `mf-slug-titles` | JSON `{ "<slug>": { title, at } }` | Portal: Serien-Titel + zuletzt geöffnet (für „Zuletzt geschaut") |
 
 The `slug` is the series part of the URL (`/serie/<slug>/`).
 
@@ -100,7 +102,7 @@ The `slug` is the series part of the URL (`/serie/<slug>/`).
 - **Pause gehört dem Nutzer (3.6).** Der Frame merkt sich in `pausedByUser`, ob pausiert wurde, und `tryPlay()` startet dann nicht. Ohne diese Sperre hat `hookV()` jedes vom Player neu erzeugte `<video>` (Qualitätswechsel, Werbung, Quellenwechsel) sofort wieder abgespielt; die Pause war damit nach spätestens einer Sekunde weg.
 - **Tasten im Frame greifen in der Capture-Phase** (`addEventListener('keydown', …, true)`) und rufen für behandelte Tasten `stopImmediatePropagation()`. Sonst lösen Space, ←/→ und M zusätzlich die Tastenkürzel des Players aus, und die Aktion passiert zweimal (Pause wird sofort wieder aufgehoben, Sprünge doppelt).
 - Eine startende Wiedergabe beendet die „Weiter bei …?“-Leiste (`pendingResume = null`) und sendet kein `sleep` mehr. Das frühere Pausieren dort hat jedes Play sofort wieder umgedreht, solange die Leiste stand.
-- `@version` (currently `3.6`) is bumped manually; older commit messages may mention unrelated v15/v16 numbers from before the rename.
+- `@version` (currently `3.12`) is bumped manually; older commit messages may mention unrelated v15/v16 numbers from before the rename.
 
 ## Community-Intro (3.5)
 
@@ -121,6 +123,20 @@ No automated tests exist. Verification is manual: install in a userscript manage
 
 - Remote: `https://github.com/marctrix13/marcflix.git`, branch `master`.
 - The `.crush/` directory is Crush's internal state (database, logs), not project source — ignore it in any tooling.
+
+## Portal (3.12)
+
+- `initPortal()` hängt an `onReady` auf jeder `isMain()`-Seite; `initMain()` nur noch auf Episodenseiten (`/staffel-\d+\/episode-\d+/`).
+- Taste **P** (ohne Modifier, nicht in Inputs) oder Klick aufs mflix-Logo (`.onclick` → `window.__mflixTogglePortal`) öffnet/schließt die linke Leiste (`#mf-portal`, z-index 100050). **Escape** schließt sie.
+- Suche nutzt die Seitensuche des Hosters (`location.origin + '/?s=' + q`).
+- „Zuletzt geschaut" liest alle `mf-pos-<slug>` und sortiert nach `mf-slug-titles[<slug>].at`; Einträge verlinken auf `/serie/<slug>/staffel-<s>/episode-<e>/`.
+- Portal-Key `P` kollidiert nicht mit `M` (mute) oder `F` (Kino) in `initMain`.
+
+## Verbesserungen 3.11
+
+- Einstellung `autoSkip` („Intro, Outro & Zusammenfassung automatisch überspringen", Standard aus): Sobald gesetzt, löst `autoSkipCheck()` bei jeder Positionsmeldung den Skip ohne Klick aus — Intro/Recap über `requestSkip(part.end)`, Outro über `requestSkip(vLen - 0.15)`.
+- Outro-Start = Credits aus TheIntroDB (`credits`, `end_ms: null` = bis zum Schluss) oder manueller Outro-Cut; `parseCredits()` liefert die Startposition, der Cache speichert `credits` mit.
+- `autoSkipPart` (Abschnitt) und `autoOutroDone` (Outro) verhindern Retry-Schleifen nach zwei fehlgeschlagenen Versuchen; `resetIntro()` setzt beide zurück. Bei offener „Weiter bei …?"-Leiste, Pause-Ende oder laufendem Skip passiert nichts.
 
 ## Verbesserungen 3.8
 
