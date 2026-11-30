@@ -76,7 +76,8 @@ All state is stored directly in `localStorage` (the script declares `@grant none
 | `mf-pos-<slug>` | JSON `{ "<s>-<e>": { t: sec, d: sec } }` | resume positions (Weiterschauen) |
 | `mf-fav-<slug>` | JSON `{ "<s>-<e>": 1 }` | per-series episode favorites |
 | `mf-queue-<slug>` | JSON `[ "<s>-<e>", ... ]` | per-series play queue (FIFO) |
-| `mf-slug-titles` | JSON `{ "<slug>": { title, at } }` | Portal: Serien-Titel + zuletzt geöffnet (für „Zuletzt geschaut") |
+| `mf-slug-titles` | JSON `{ "<slug>": { title, base, last:{s,e}, at, hide } }` | Portal: Titel, Serienpfad, zuletzt geöffnete Folge |
+| `mf-cover-<slug>` | URL-String | Portal: gecachtes Cover |
 
 The `slug` is the series part of the URL (`/serie/<slug>/`).
 
@@ -102,7 +103,7 @@ The `slug` is the series part of the URL (`/serie/<slug>/`).
 - **Pause gehört dem Nutzer (3.6).** Der Frame merkt sich in `pausedByUser`, ob pausiert wurde, und `tryPlay()` startet dann nicht. Ohne diese Sperre hat `hookV()` jedes vom Player neu erzeugte `<video>` (Qualitätswechsel, Werbung, Quellenwechsel) sofort wieder abgespielt; die Pause war damit nach spätestens einer Sekunde weg.
 - **Tasten im Frame greifen in der Capture-Phase** (`addEventListener('keydown', …, true)`) und rufen für behandelte Tasten `stopImmediatePropagation()`. Sonst lösen Space, ←/→ und M zusätzlich die Tastenkürzel des Players aus, und die Aktion passiert zweimal (Pause wird sofort wieder aufgehoben, Sprünge doppelt).
 - Eine startende Wiedergabe beendet die „Weiter bei …?“-Leiste (`pendingResume = null`) und sendet kein `sleep` mehr. Das frühere Pausieren dort hat jedes Play sofort wieder umgedreht, solange die Leiste stand.
-- `@version` (currently `3.14`) is bumped manually; older commit messages may mention unrelated v15/v16 numbers from before the rename.
+- `@version` (currently `3.15`) is bumped manually; older commit messages may mention unrelated v15/v16 numbers from before the rename.
 
 ## Community-Intro (3.5)
 
@@ -124,14 +125,16 @@ No automated tests exist. Verification is manual: install in a userscript manage
 - Remote: `https://github.com/marctrix13/marcflix.git`, branch `master`.
 - The `.crush/` directory is Crush's internal state (database, logs), not project source — ignore it in any tooling.
 
-## Portal (3.14)
+## Portal (3.15)
 
-- `initPortal()` hängt an `onReady` auf jeder `isMain()`-Seite; `initMain()` nur noch auf Episodenseiten (`/staffel-\d+\/episode-\d+/`).
-- Das Portal (`#mf-portal`, z-index 100050, `inset:0`) öffnet sich **automatisch** beim Seitenaufruf, außer auf einer Episodenseite. Es ist eine eigene Mediathek-Startseite: Kopf mit mflix-Logo, Suchleiste, Sektionen „Weiter schauen" (aus `mf-pos-<slug>` + `mf-slug-titles`) und „Favoriten" (aus `mf-fav-<slug>`) als Cover-Karten-Grid (`repeat(auto-fill, minmax(150px,1fr))`, 2:3-Cover).
-- Taste **P** (ohne Modifier, nicht in Inputs) oder Logo-Klick (`window.__mflixTogglePortal`) öffnet das Portal wieder als Startseite; **Escape** schließt es. Ein Klick auf eine Karte/Serie schließt das Overlay nicht — er navigiert auf die echte Episode.
-- Suche bleibt im Overlay: `fetch(location.origin + '/?s=' + q)`, Ergebnis-HTML per `DOMParser`, Links gefiltert auf `/serie|anime|stream|staffel/`, als Cover-Karten angezeigt. Nur wenn `fetch` scheitert (CORS-Block), erscheint ein Button „Hoster-Suche öffnen".
-- Cover werden lazy pro Slug geladen (`coverFor`): aus `og:image` der Serienbasisseite (`/serie/<slug>/` bzw. `/anime/stream/<slug>/`), einmalig in `mf-cover-<slug>` gecacht; Fallback ist ein deterministischer Farbverlauf (Hash des Slugs).
-- Portal-Key `P` kollidiert nicht mit `M` (mute) oder `F` (Kino) in `initMain`.
+- `initPortal()` hängt an `onReady` auf jeder `isMain()`-Seite; `initMain()` nur auf Episodenseiten (`/staffel-\d+\/episode-\d+/`).
+- Das Portal (`#mf-portal`, z-index 100050, `inset:0`) ist eine Mediathek-Startseite als Overlay: Kopfzeile mit Logo, Suchfeld, Schließen; darunter „Weiter schauen" und „Favoriten" als Cover-Karten-Grid (2:3). Es öffnet sich **automatisch nur auf der Startseite** der Hoster-Seite (`/`, ohne Query), nicht auf Serien-/Staffel-/Episodenseiten.
+- **P** schaltet um, **Escape** schließt, Klick aufs Logo öffnet (Episodenseiten: Toolbar-Logo, sonst schwebendes `#mf-portal-logo`). Solange das Portal offen ist, setzt es `window.__mflixPortalOpen`; der Tastenhandler von `initMain` tut dann nichts. Beim Öffnen pausiert `window.__mflixPausePlayer()` (sendet `sleep`) die laufende Folge.
+- **Datenquellen:** `mf-slug-titles` = `{ slug: { title, base, last:{s,e}, at, hide } }`. `base` ist der Serienpfad (`/serie/<slug>` oder `/anime/stream/<slug>`), `last`/`at` setzt nur der Besuch einer Episodenseite (`touch()`, auch nach jedem Folgenwechsel via `window.__mflixTouch`). Slugs werden **roh** (nicht dekodiert) verwendet, damit sie zu `getSlug()` und den `mf-pos-`/`mf-fav-`-Keys passen.
+- **Weiter schauen:** je Serie die letzte geöffnete Folge. Unfertig mit Position → Resume mit Fortschrittsbalken; in `mf-watched-<slug>` → „Nächste Folge" (Klick prüft per `fetch` Folge+1, dann Staffel+1/Folge 1, sonst Serienseite); sonst Folge von vorn. ✕ setzt `hide`, der nächste Besuch einer Folge hebt es auf.
+- **Favoriten:** alle Slugs mit `mf-fav-<slug>`, auch ohne Resume-Eintrag.
+- **Suche:** live mit 450 ms Verzögerung (ab 2 Zeichen), `fetch(origin + '/?s=' + q)`, `DOMParser`; nur Links auf `/serie/<slug>` bzw. `/anime/stream/<slug>`, je Serie einmal, Titel aus Überschrift/`title`/Bild-`alt`/Linktext, Cover aus dem Treffer-Bild. Veraltete Antworten verwirft ein Zähler (`searchSeq`). Bei Fehler/ohne Treffer: Button „Suche auf der Seite öffnen". **Die Suchseite der Hoster ist ungeprüft** — ändert sich ihr Aufbau, ist `parseResults()` die Stelle.
+- **Cover:** `coverFor` lädt lazy (max. 3 parallel) `og:image` der Serienbasisseite (nur bei HTTP-OK), Treffer in `mf-cover-<slug>`, Fehlschläge nur pro Tab-Sitzung (`sessionStorage`). Ohne Cover: Farbverlauf (Hash des Slugs) mit Anfangsbuchstabe.
 
 ## Verbesserungen 3.11
 
