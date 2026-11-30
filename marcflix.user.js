@@ -430,6 +430,7 @@
 
         close.onclick = closePanel;
         window.__mflixTogglePortal = toggle;
+        window.__mflixShowPortal = open;
 
         // Taste P (*ohne* Modifier, nicht in einem Eingabefeld) öffnet das Portal.
         document.addEventListener('keydown', function(e) {
@@ -514,7 +515,11 @@
             cursor:'pointer', userSelect:'none', opacity:'0.4',
             transition:'opacity 0.3s ease', textShadow:'0 1px 4px rgba(0,0,0,0.6)'
         });
-        logo.onclick = function() { if (typeof window.__mflixTogglePortal === 'function') window.__mflixTogglePortal(); };
+        logo.onclick = function() {
+            // mflix-Logo führt immer zurück zur Mediathek-Startseite.
+            if (typeof window.__mflixShowPortal === 'function') window.__mflixShowPortal();
+            else if (typeof window.__mflixTogglePortal === 'function') window.__mflixTogglePortal();
+        };
         logo.onmouseenter = function() { logo.style.opacity = '1'; };
         logo.onmouseleave = function() { logo.style.opacity = '0.4'; };
         document.body.appendChild(logo);
