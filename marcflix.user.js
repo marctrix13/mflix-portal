@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         mflix
 // @namespace    http://mflix
-// @version      3.13
+// @version      3.14
 // @description  mflix – Autoplay, Kino-Modus, Netflix-Countdown, Favoriten & Warteschlange für serienstream.to, aniworld.to
 // @author       opencode
 // @match        *://serienstream.to/*
@@ -19,6 +19,10 @@
 // ==/UserScript==
 
 // ── Changelog ─────────────────────────────────────────────────────────────
+// 3.14 Mediathek-Startseite: Portal öffnet sich automatisch beim Seitenaufruf
+//      (außer auf Episodenseiten), Netflix-Look mit Cover-Karten, Suche bleibt
+//      komplett im Overlay. Taste P / Logo-Klick öffnen das Portal immer neu
+//      (Startseite), Covers werden pro Slug in mf-cover-<slug> gecacht.
 // 3.13 Portal als volle Startseite (Overylay): Suche im Panel (bei CORS direkt
 //      auf Suchseite), Favoriten (mf-fav-<slug>) als zweite Sektion.
 // 3.12 Portal-Overlay: Taste P öffnet eine linke Leiste mit Serien-Suche
@@ -170,100 +174,126 @@
             return location.origin + '/serie/' + slug + '/staffel-' + s + '/episode-' + e + '/';
         }
 
-        // ── Panel (volle Startseite als Overlay) ─────────────────
+        // ── Cover (lazy pro Slug, einmal gecacht) ────────────────
+        var coverCache = {}, coverLoading = {};
+        var COVER_KEY = 'mf-cover-';
+        function storedCover(slug) {
+            try { return localStorage.getItem(COVER_KEY + slug) || ''; } catch(_) { return ''; }
+        }
+        function saveCover(slug, url) {
+            try { if (url) localStorage.setItem(COVER_KEY + slug, url); } catch(_) {}
+        }
+        function coverFor(slug, cb) {
+            var cached = coverCache[slug] || storedCover(slug);
+            if (cached) { coverCache[slug] = cached; cb(cached); return; }
+            if (coverLoading[slug]) { coverLoading[slug].push(cb); return; }
+            coverLoading[slug] = [cb];
+            var done = function(url) {
+                coverCache[slug] = url || '';
+                if (url) saveCover(slug, url);
+                var cbs = coverLoading[slug] || [];
+                delete coverLoading[slug];
+                cbs.forEach(function(c) { c(coverCache[slug] || ''); });
+            };
+            var cands = [
+                location.origin + '/serie/' + slug + '/',
+                location.origin + '/anime/stream/' + slug + '/'
+            ];
+            var tried = 0;
+            cands.forEach(function(url) {
+                fetch(url, { credentials:'include' })
+                    .then(function(r) { return r.text(); })
+                    .then(function(html) {
+                        tried++;
+                        if (coverCache[slug]) return;
+                        var doc = new DOMParser().parseFromString(html, 'text/html');
+                        var m = doc.querySelector('meta[property="og:image"]');
+                        var u = m ? (m.getAttribute('content') || '') : '';
+                        if (u) done(u);
+                        else if (tried >= cands.length) done('');
+                    })
+                    .catch(function() {
+                        tried++;
+                        if (tried >= cands.length && !coverCache[slug]) done('');
+                    });
+            });
+        }
+        function placeholderColor(slug) {
+            var h = 0;
+            for (var i = 0; i < slug.length; i++) h = ((h << 5) - h + slug.charCodeAt(i)) | 0;
+            return 'hsl(' + (Math.abs(h) % 360) + ', 60%, 20%)';
+        }
+
+        // ── Panel (Mediathek-Startseite als Overlay) ─────────────
         var panel = document.createElement('div');
         panel.id = 'mf-portal';
         Object.assign(panel.style, {
-            position:'fixed', inset:'0', zIndex:'100050', background:'#141414',
+            position:'fixed', inset:'0', zIndex:'100050', background:'#0b0b0b',
             color:'#fff', fontFamily:'Arial,sans-serif', boxSizing:'border-box',
             display:'none', flexDirection:'column', overflowY:'auto'
         });
         document.body.appendChild(panel);
 
         var head = document.createElement('div');
-        Object.assign(head.style, { padding:'18px 24px 8px', display:'flex', alignItems:'center', gap:'8px' });
+        Object.assign(head.style, { padding:'20px 24px 12px', display:'flex', alignItems:'center', gap:'10px', position:'sticky', top:'0', background:'linear-gradient(#0b0b0b,#0b0b0be6)', zIndex:'2' });
         var brand = document.createElement('span');
         brand.textContent = 'mflix';
-        Object.assign(brand.style, { fontFamily:'"Arial Black",Arial,sans-serif', fontWeight:'900', fontSize:'26px', color:'#e50914', letterSpacing:'-0.5px' });
+        Object.assign(brand.style, { fontFamily:'"Arial Black",Arial,sans-serif', fontWeight:'900', fontSize:'32px', color:'#e50914', letterSpacing:'-1px' });
         var close = document.createElement('button');
         close.textContent = '✕';
-        Object.assign(close.style, { marginLeft:'auto', background:'transparent', color:'#aaa', border:'none', fontSize:'24px', cursor:'pointer', lineHeight:'1' });
+        Object.assign(close.style, { marginLeft:'auto', background:'transparent', color:'#888', border:'none', fontSize:'28px', cursor:'pointer', lineHeight:'1' });
         head.appendChild(brand); head.appendChild(close);
         panel.appendChild(head);
 
         var searchWrap = document.createElement('div');
-        Object.assign(searchWrap.style, { padding:'0 24px 16px', display:'flex', gap:'6px' });
+        Object.assign(searchWrap.style, { padding:'0 24px 18px', display:'flex', gap:'8px', position:'sticky', top:'64px', background:'#0b0b0b', zIndex:'1' });
         var input = document.createElement('input');
         input.type = 'text';
-        input.placeholder = 'Serie suchen…';
+        input.placeholder = 'Serie, Film suchen…';
         Object.assign(input.style, {
-            flex:'1', padding:'11px 14px', borderRadius:'6px', border:'1px solid #333',
-            background:'#000', color:'#fff', fontSize:'15px', outline:'none'
+            flex:'1', padding:'13px 18px', borderRadius:'999px', border:'1px solid #333',
+            background:'#161616', color:'#fff', fontSize:'16px', outline:'none'
         });
         var searchBtn = document.createElement('button');
         searchBtn.textContent = 'Suchen';
-        Object.assign(searchBtn.style, { padding:'11px 18px', background:'#e50914', color:'#fff', border:'none', borderRadius:'6px', cursor:'pointer', fontSize:'14px' });
+        Object.assign(searchBtn.style, { padding:'13px 26px', background:'#e50914', color:'#fff', border:'none', borderRadius:'999px', cursor:'pointer', fontSize:'15px', fontWeight:'700' });
         searchWrap.appendChild(input); searchWrap.appendChild(searchBtn);
         panel.appendChild(searchWrap);
 
-        // Suche bleibt im Overlay: Ergebnisse der Seitensuche per fetch laden
-        // und hier anzeigen; ein Klick öffnet die Episode/Serie.
-        var results = document.createElement('div');
-        Object.assign(results.style, { padding:'0 24px 8px' });
-        panel.appendChild(results);
+        var searchInfo = document.createElement('div');
+        Object.assign(searchInfo.style, { padding:'0 24px 14px', fontSize:'13px', color:'#888', display:'none' });
+        panel.appendChild(searchInfo);
 
-        function doSearch() {
-            var q = input.value.trim();
-            if (!q) { results.innerHTML = ''; return; }
-            results.textContent = 'Suche läuft…';
-            var url = location.origin + '/?s=' + encodeURIComponent(q);
-            fetch(url, { credentials:'include' })
-                .then(function(r) { return r.text(); })
-                .then(function(html) {
-                    var doc = new DOMParser().parseFromString(html, 'text/html');
-                    var links = doc.querySelectorAll('a[href*="/serie/"]');
-                    results.innerHTML = '';
-                    if (!links.length) { results.textContent = 'Keine Treffer.'; return; }
-                    var seen = {};
-                    Array.prototype.forEach.call(links, function(a) {
-                        var href = a.getAttribute('href');
-                        if (!href || seen[href]) return;
-                        seen[href] = 1;
-                        var row = document.createElement('a');
-                        row.href = href;
-                        row.textContent = a.textContent.trim() || href;
-                        Object.assign(row.style, { display:'block', padding:'8px 12px', color:'#fff', textDecoration:'none', borderBottom:'1px solid #242424' });
-                        row.onmouseenter = function() { row.style.background = '#242424'; };
-                        row.onmouseleave = function() { row.style.background = 'transparent'; };
-                        results.appendChild(row);
-                    });
-                })
-                .catch(function() {
-                    // Cross-Origin-Suche (z.B. s.to, aniworld.to) blockt fetch:
-                    // dann direkt auf die echte Suchseite wechseln.
-                    location.href = url;
-                });
+        var resultsWrap = document.createElement('div');
+        Object.assign(resultsWrap.style, { padding:'0 24px 8px', display:'none' });
+        var resultsHeader = document.createElement('div');
+        Object.assign(resultsHeader.style, { fontSize:'13px', fontWeight:'700', color:'#bbb', letterSpacing:'0.5px', textTransform:'uppercase', marginBottom:'10px' });
+        var resultsGrid = document.createElement('div');
+        Object.assign(resultsGrid.style, gridStyle());
+        resultsWrap.appendChild(resultsHeader); resultsWrap.appendChild(resultsGrid);
+        panel.appendChild(resultsWrap);
+
+        function gridStyle() {
+            return { display:'grid', gridTemplateColumns:'repeat(auto-fill, minmax(150px, 1fr))', gap:'16px' };
         }
-        searchBtn.onclick = doSearch;
-        input.addEventListener('keydown', function(e) { if (e.key === 'Enter') doSearch(); });
-
-        var listHeader = document.createElement('div');
-        Object.assign(listHeader.style, { padding:'10px 24px 4px', fontSize:'13px', fontWeight:'700', color:'#bbb', letterSpacing:'0.5px', textTransform:'uppercase' });
-        listHeader.textContent = 'Zuletzt geschaut';
-        panel.appendChild(listHeader);
-
-        var list = document.createElement('div');
-        Object.assign(list.style, { padding:'4px 16px 8px' });
-        panel.appendChild(list);
-
-        var favHeader = document.createElement('div');
-        Object.assign(favHeader.style, { padding:'16px 24px 4px', fontSize:'13px', fontWeight:'700', color:'#bbb', letterSpacing:'0.5px', textTransform:'uppercase' });
-        favHeader.textContent = 'Favoriten';
-        panel.appendChild(favHeader);
-
-        var favList = document.createElement('div');
-        Object.assign(favList.style, { padding:'4px 16px 24px' });
-        panel.appendChild(favList);
+        function sectionHeader(title) {
+            var h = document.createElement('div');
+            Object.assign(h.style, { padding:'18px 24px 8px', fontSize:'13px', fontWeight:'700', color:'#bbb', letterSpacing:'0.5px', textTransform:'uppercase' });
+            h.textContent = title;
+            return h;
+        }
+        function grid() {
+            var g = document.createElement('div');
+            Object.assign(g.style, gridStyle());
+            Object.assign(g.style, { padding:'0 24px 26px' });
+            return g;
+        }
+        var gridLw = grid();
+        panel.appendChild(sectionHeader('Weiter schauen'));
+        panel.appendChild(gridLw);
+        var gridFav = grid();
+        panel.appendChild(sectionHeader('Favoriten'));
+        panel.appendChild(gridFav);
 
         function fmtTime(sec) {
             sec = Math.max(0, Math.round(sec || 0));
@@ -271,71 +301,126 @@
             return m + ':' + (s < 10 ? '0' : '') + s;
         }
 
-        function resumeRow(it) {
-            var row = document.createElement('a');
-            row.href = epUrl(it.slug, it.s, it.e);
-            Object.assign(row.style, {
-                display:'block', padding:'10px 12px', borderRadius:'8px', textDecoration:'none',
-                color:'#fff', marginBottom:'2px', borderBottom:'1px solid #242424'
-            });
-            row.onmouseenter = function() { row.style.background = '#242424'; };
-            row.onmouseleave = function() { row.style.background = 'transparent'; };
-            var title = document.createElement('div');
-            title.textContent = it.title;
-            Object.assign(title.style, { fontSize:'14px', fontWeight:'600', marginBottom:'3px' });
-            var sub = document.createElement('div');
-            sub.textContent = 'S' + it.s + 'E' + it.e + ' · bei ' + fmtTime(it.t);
-            Object.assign(sub.style, { fontSize:'12px', color:'#999', marginBottom:'5px' });
-            var bar = document.createElement('div');
-            Object.assign(bar.style, { height:'3px', background:'#333', borderRadius:'2px', overflow:'hidden' });
-            var fill = document.createElement('div');
-            Object.assign(fill.style, { height:'100%', width:Math.min(100, Math.round(it.pct * 100)) + '%', background:'#e50914' });
-            bar.appendChild(fill);
-            row.appendChild(title); row.appendChild(sub); row.appendChild(bar);
-            return row;
+        // ── Karte mit Cover ──────────────────────────────────────
+        function makeCard(slug, title, sub, onClick) {
+            var c = document.createElement('a');
+            c.href = '#';
+            Object.assign(c.style, { display:'flex', flexDirection:'column', gap:'7px', textDecoration:'none', color:'#fff', borderRadius:'10px', overflow:'hidden', background:'rgba(255,255,255,0.04)', transition:'transform 0.15s, background 0.15s' });
+            c.onmouseenter = function() { c.style.background = 'rgba(255,255,255,0.09)'; c.style.transform = 'translateY(-3px)'; };
+            c.onmouseleave = function() { c.style.background = 'rgba(255,255,255,0.04)'; c.style.transform = 'translateY(0)'; };
+            c.onclick = function(ev) { ev.preventDefault(); onClick(); };
+            var wrap = document.createElement('div');
+            Object.assign(wrap.style, { position:'relative', width:'100%', paddingTop:'150%', overflow:'hidden', background: placeholderColor(slug) });
+            var img = document.createElement('img');
+            Object.assign(img.style, { position:'absolute', inset:'0', width:'100%', height:'100%', objectFit:'cover', opacity:'0', transition:'opacity 0.3s' });
+            img.onload = function() { img.style.opacity = '1'; };
+            img.onerror = function() { img.style.display = 'none'; };
+            wrap.appendChild(img);
+            c.appendChild(wrap);
+            var t = document.createElement('div');
+            t.textContent = title;
+            Object.assign(t.style, { fontSize:'14px', fontWeight:'700', padding:'0 4px', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' });
+            c.appendChild(t);
+            if (sub) {
+                var s = document.createElement('div');
+                s.textContent = sub;
+                Object.assign(s.style, { fontSize:'12px', color:'#aaa', padding:'0 4px 6px', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' });
+                c.appendChild(s);
+            }
+            coverFor(slug, function(url) { if (url) { img.src = url; wrap.style.background = '#1a1a1a'; } });
+            return c;
         }
 
         function renderList() {
-            list.innerHTML = '';
+            gridLw.innerHTML = '';
+            gridFav.innerHTML = '';
+            resultsWrap.style.display = 'none';
+            searchInfo.style.display = 'none';
+
             var items = lastWatched();
             if (!items.length) {
                 var empty = document.createElement('div');
                 empty.textContent = 'Noch nichts angesehen.';
-                Object.assign(empty.style, { padding:'20px 12px', color:'#777', fontSize:'13px' });
-                list.appendChild(empty);
+                Object.assign(empty.style, { color:'#777', fontSize:'14px', gridColumn:'1 / -1' });
+                gridLw.appendChild(empty);
             } else {
-                items.slice(0, 20).forEach(function(it) { list.appendChild(resumeRow(it)); });
+                items.slice(0, 24).forEach(function(it) {
+                    gridLw.appendChild(makeCard(it.slug, it.title, 'S' + it.s + 'E' + it.e + ' · bei ' + fmtTime(it.t), function() {
+                        location.href = epUrl(it.slug, it.s, it.e);
+                    }));
+                });
             }
-            favList.innerHTML = '';
+
             var favs = favorites();
             if (!favs.length) {
                 var fe = document.createElement('div');
                 fe.textContent = 'Noch keine Favoriten.';
-                Object.assign(fe.style, { padding:'20px 12px', color:'#777', fontSize:'13px' });
-                favList.appendChild(fe);
-                return;
+                Object.assign(fe.style, { color:'#777', fontSize:'14px', gridColumn:'1 / -1' });
+                gridFav.appendChild(fe);
+            } else {
+                favs.slice(0, 24).forEach(function(f) {
+                    gridFav.appendChild(makeCard(f.slug, f.title, f.eps.map(function(e) { return 'S' + e.s + 'E' + e.e; }).join(' · '), function() {
+                        location.href = epUrl(f.slug, f.eps[0].s, f.eps[0].e);
+                    }));
+                });
             }
-            favs.forEach(function(f) {
-                var wrap = document.createElement('div');
-                Object.assign(wrap.style, { padding:'8px 12px', borderBottom:'1px solid #242424' });
-                var t = document.createElement('a');
-                t.href = epUrl(f.slug, f.eps[0].s, f.eps[0].e);
-                t.textContent = '★ ' + f.title;
-                Object.assign(t.style, { color:'#fff', textDecoration:'none', fontSize:'14px', fontWeight:'600' });
-                wrap.appendChild(t);
-                var eps = document.createElement('div');
-                eps.textContent = f.eps.map(function(e) { return 'S' + e.s + 'E' + e.e; }).join(' · ');
-                Object.assign(eps.style, { fontSize:'12px', color:'#999', marginTop:'3px' });
-                wrap.appendChild(eps);
-                favList.appendChild(wrap);
-            });
         }
+
+        // ── Suche (bleibt im Overlay) ────────────────────────────
+        function doSearch() {
+            var q = input.value.trim();
+            if (!q) { resultsWrap.style.display = 'none'; searchInfo.style.display = 'none'; return; }
+            resultsWrap.style.display = 'block';
+            resultsHeader.textContent = 'Suchergebnisse für "' + q + '"';
+            resultsGrid.innerHTML = '';
+            searchInfo.textContent = 'Suche läuft…';
+            searchInfo.style.display = 'block';
+            var url = location.origin + '/?s=' + encodeURIComponent(q);
+            fetch(url, { credentials:'include' })
+                .then(function(r) { return r.text(); })
+                .then(function(html) {
+                    var doc = new DOMParser().parseFromString(html, 'text/html');
+                    var links = doc.querySelectorAll('a[href]');
+                    var found = [], seen = {};
+                    Array.prototype.forEach.call(links, function(a) {
+                        var href = a.getAttribute('href') || '';
+                        var txt = a.textContent.trim();
+                        if (!href || seen[href] || txt.length < 3) return;
+                        if (!/(serie|anime|stream|staffel)/i.test(href)) return;
+                        seen[href] = 1;
+                        found.push({ href: href, title: txt });
+                    });
+                    searchInfo.style.display = 'none';
+                    if (!found.length) {
+                        resultsGrid.innerHTML = '<div style="color:#777;grid-column:1/-1">Keine Treffer.</div>';
+                        return;
+                    }
+                    found.slice(0, 30).forEach(function(item) {
+                        var sm = item.href.match(/(?:serie|anime\/stream)\/([^/]+)/i);
+                        var slug = sm ? decodeURIComponent(sm[1]) : item.title.replace(/\s+/g, '-').toLowerCase();
+                        var c = makeCard(slug, item.title, null, function() { location.href = item.href; });
+                        resultsGrid.appendChild(c);
+                    });
+                })
+                .catch(function() {
+                    searchInfo.textContent = 'Suche auf dieser Seite nur direkt aufrufbar.';
+                    searchInfo.style.display = 'block';
+                    resultsGrid.innerHTML = '';
+                    var btn = document.createElement('button');
+                    btn.textContent = 'Hoster-Suche öffnen';
+                    Object.assign(btn.style, { padding:'10px 20px', background:'#e50914', color:'#fff', border:'none', borderRadius:'8px', cursor:'pointer', gridColumn:'1 / -1', justifySelf:'start' });
+                    btn.onclick = function() { location.href = url; };
+                    resultsGrid.appendChild(btn);
+                });
+        }
+        searchBtn.onclick = doSearch;
+        input.addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); doSearch(); } });
 
         function open() {
             renderList();
             panel.style.display = 'flex';
             document.documentElement.style.overflow = 'hidden';
-            setTimeout(function() { input.focus(); }, 30);
+            setTimeout(function() { try { input.focus(); } catch(_) {} }, 30);
         }
         function closePanel() {
             panel.style.display = 'none';
@@ -344,7 +429,6 @@
         function toggle() { panel.style.display === 'flex' ? closePanel() : open(); }
 
         close.onclick = closePanel;
-
         window.__mflixTogglePortal = toggle;
 
         // Taste P (*ohne* Modifier, nicht in einem Eingabefeld) öffnet das Portal.
@@ -356,11 +440,16 @@
                 return;
             }
             if (e.key === 'p' || e.key === 'P') {
-                e.preventDefault(); e.stopImmediatePropagation(); toggle();
+                e.preventDefault(); e.stopImmediatePropagation(); open();
             } else if (e.key === 'Escape' && panel.style.display === 'flex') {
                 e.preventDefault(); closePanel();
             }
         }, true);
+
+        // Auto-Start: Portal als Startseite öffnen, außer auf einer laufenden Episode.
+        if (!/\/staffel-\d+\/episode-\d+/.test(location.pathname)) {
+            open();
+        }
 
         // Aktuelle Serie aus dem URL-Pfad merken (Titel setzt initMain).
         var sm = location.pathname.match(/\/serie\/([^/]+)/);
